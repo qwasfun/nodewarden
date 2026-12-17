@@ -43,6 +43,7 @@ export interface VaultDraftLoginUri {
   uri: string;
   match: number | null;
   originalUri?: string;
+  preserveEmpty?: boolean;
   extra?: Record<string, unknown>;
 }
 

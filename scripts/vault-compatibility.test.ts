@@ -765,3 +765,57 @@ test('a damaged item key prevents an edit even when legacy values still decrypt 
   await assert.rejects(updateCipher(fetch, session, cipher, draftFromCipher(cipher)));
   assert.equal(requested, false);
 });
+
+test('editing a title preserves encrypted empty URLs, case-sensitive paths and distinct match rules', async (ctx) => {
+  const f = await fixture(ctx);
+  const entries = [
+    { uri: '', match: 3 }, { uri: 'https://example.test/Foo', match: 3 },
+    { uri: 'https://example.test/foo', match: 3 }, { uri: 'https://example.test/foo', match: 2 },
+  ];
+  const uris = await Promise.all(entries.map(async ({ uri, match }) => ({ uri: await encrypt(uri), match })));
+  await f.storage.saveCipher({ ...f.base, login: { ...f.base.login, uris } });
+  const fetch = vaultFetch(f);
+  const before = await decryptSingleCipher(await (await fetch(`/api/ciphers/${id}`)).json() as any, enc, mac);
+  const draft = draftFromCipher(before);
+  assert.equal(draft.loginUris[0].uri, '');
+  draft.name = 'Renamed';
+  const after = await decryptSingleCipher(await updateCipher(fetch, session, before, draft), enc, mac);
+  assert.deepEqual(after.login?.uris?.map(({ decUri, match }) => ({ uri: decUri, match })), entries);
+});
+
+test('editing a passkey list honors deletion, keeps encrypted extensions and omits decoded helpers', async (ctx) => {
+  const f = await fixture(ctx);
+  const chosen = { ...await encryptedPasskey(), futureEncrypted: await encrypt('extra') };
+  const removed = await encryptedPasskey();
+  await f.storage.saveCipher({ ...f.base, login: { ...f.base.login, fido2Credentials: [removed, chosen] } });
+  const fetch = vaultFetch(f);
+  const before = await decryptSingleCipher(await (await fetch(`/api/ciphers/${id}`)).json() as any, enc, mac);
+  const draft = draftFromCipher(before);
+  draft.loginFido2Credentials = [{ ...draft.loginFido2Credentials[1], decFutureEncrypted: 'temporary' }];
+  const edited = await updateCipher(fetch, session, before, draft);
+  assert.deepEqual(edited.login?.fido2Credentials?.map((entry) => entry.credentialId), [chosen.credentialId]);
+  assert.equal(edited.login?.fido2Credentials?.[0].futureEncrypted, chosen.futureEncrypted);
+  assert.equal(edited.login?.fido2Credentials?.[0].decFutureEncrypted, undefined);
+  const current = await decryptSingleCipher(edited, enc, mac);
+  await updateCipher(fetch, session, current, { ...draftFromCipher(current), loginFido2Credentials: [] });
+  assert.equal((await f.storage.getCipher(id))?.login?.fido2Credentials, null);
+});
+
+test('an unnamed linked field hidden from the editor survives an unrelated edit', async (ctx) => {
+  const f = await fixture(ctx);
+  const future = await encrypt('metadata');
+  const fields = [{ type: 3, name: await encrypt(''), value: null, linkedId: 100, future }];
+  await f.storage.saveCipher({ ...f.base, fields });
+  const fetch = vaultFetch(f);
+  const before = await decryptSingleCipher(await (await fetch(`/api/ciphers/${id}`)).json() as any, enc, mac);
+  const updated = await updateCipher(fetch, session, before, { ...draftFromCipher(before), name: 'New title' });
+  const field = updated.fields?.[0];
+  assert.equal(field?.linkedId, 100);
+  assert.equal((field as any).future, future);
+  assert.equal(await decryptStr(field?.name, enc, mac), '');
+  assert.equal(field?.value, null);
+  const userDraft = draftFromCipher(before);
+  userDraft.customFields = [{ type: 1, label: '', value: 'Missing label' }];
+  await assert.rejects(updateCipher(fetch, session, before, userDraft), (error: Error) =>
+    error.message === translate('txt_field_label_is_required'));
+});

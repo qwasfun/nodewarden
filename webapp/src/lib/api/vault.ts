@@ -611,14 +611,19 @@ async function encryptCustomFields(
   const out: Array<Record<string, unknown>> = [];
   for (const field of fields || []) {
     const label = String(field.label || '').trim();
-    if (hasUnlabelledFieldData(field)) throw new Error(t('txt_field_label_is_required'));
-    if (!label) continue;
+    const type = parseFieldType(field.type);
+    // Linked fields are hidden in the editor, so the user cannot supply a label.
+    const linked = type === 3 && field.linkedId != null;
+    if (!label && !linked) {
+      if (!hasUnlabelledFieldData(field)) continue;
+      throw new Error(t('txt_field_label_is_required'));
+    }
     out.push({
       ...cipherFieldMetadata(field.extra || {}).extra,
-      type: parseFieldType(field.type),
-      name: await encryptTextValue(label, enc, mac),
+      type,
+      name: await encryptBw(new TextEncoder().encode(label), enc, mac),
       value: await encryptTextValue(String(field.value || ''), enc, mac),
-      ...(parseFieldType(field.type) === 3 ? { linkedId: field.linkedId ?? null } : {}),
+      ...(type === 3 ? { linkedId: field.linkedId ?? null } : {}),
     });
   }
   return out;
@@ -630,28 +635,25 @@ async function encryptUris(
   mac: Uint8Array
 ): Promise<Array<Record<string, unknown>>> {
   const out: Array<Record<string, unknown>> = [];
-  const seen = new Set<string>();
+  // URI order, path case, match rules and extensions belong to each row.
   for (const entry of uris || []) {
-    const trimmed = String(entry?.uri || '').trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const original = entry.originalUri === entry.uri;
+    const uri = original ? entry.uri : entry.uri.trim();
+    if (!uri && !entry.preserveEmpty) continue;
     const preservedExtra =
       entry?.extra && typeof entry.extra === 'object'
         ? { ...entry.extra }
         : {};
-    const canReuseChecksum = String(entry?.originalUri || '').trim() === trimmed;
-    if (!canReuseChecksum) {
+    if (!original) {
       delete preservedExtra.uriChecksum;
     }
     const preservedChecksum = typeof preservedExtra.uriChecksum === 'string' && looksLikeCipherString(preservedExtra.uriChecksum)
       ? preservedExtra.uriChecksum
       : null;
-    const uriChecksum = preservedChecksum || await encryptTextValue(await sha256Base64(trimmed), enc, mac);
+    const uriChecksum = preservedChecksum || await encryptTextValue(await sha256Base64(uri), enc, mac);
     out.push({
       ...preservedExtra,
-      uri: await encryptTextValue(trimmed, enc, mac),
+      uri: await encryptBw(new TextEncoder().encode(uri), enc, mac),
       uriChecksum,
       match: typeof entry?.match === 'number' && Number.isFinite(entry.match) ? entry.match : null,
     });
@@ -692,12 +694,20 @@ async function encryptMaybeNullableFidoValue(
 async function normalizeFido2Credentials(
   credentials: Array<Record<string, unknown>> | null | undefined,
   enc: Uint8Array,
-  mac: Uint8Array
+  mac: Uint8Array,
+  stored?: CipherLoginData['fido2Credentials']
 ): Promise<Array<Record<string, unknown>> | null> {
   if (!Array.isArray(credentials) || credentials.length === 0) return null;
   const out: Array<Record<string, unknown>> = [];
   for (const credential of credentials) {
     if (!credential || typeof credential !== 'object') continue;
+    // Web edits only remove passkeys. Preserve retained encrypted records
+    // verbatim, including extensions that the current editor cannot display.
+    const original = stored?.find((item) => item.credentialId && item.credentialId === credential.credentialId);
+    if (original) {
+      out.push(stripDecodedObjectFields(original));
+      continue;
+    }
     out.push({
       credentialId: await encryptMaybeFidoValue(credential.credentialId, enc, mac),
       keyType: await encryptMaybeFidoValue(credential.keyType, enc, mac, 'public-key'),
@@ -1006,10 +1016,7 @@ async function buildCipherPayload(
 
   if (type === 1) {
     const passwordChanged = String(cipher?.login?.decPassword || '') !== String(draft.loginPassword || '');
-    const existingFido2 =
-      cipher?.login && Array.isArray((cipher.login as any).fido2Credentials)
-        ? (cipher.login as any).fido2Credentials
-        : draft.loginFido2Credentials;
+    const storedPasskeys = cipher?.login?.fido2Credentials;
     const existingLogin =
       cipher?.login && typeof cipher.login === 'object'
         ? { ...(cipher.login as Record<string, unknown>) }
@@ -1023,7 +1030,7 @@ async function buildCipherPayload(
       password: await encryptTextValue(draft.loginPassword, keys.enc, keys.mac),
       totp: await encryptTextValue(draft.loginTotp, keys.enc, keys.mac),
       passwordRevisionDate: passwordChanged ? now : existingLogin.passwordRevisionDate ?? null,
-      fido2Credentials: await normalizeFido2Credentials(existingFido2, keys.enc, keys.mac),
+      fido2Credentials: await normalizeFido2Credentials(draft.loginFido2Credentials ?? storedPasskeys, keys.enc, keys.mac, storedPasskeys),
       uris: await encryptUris(draft.loginUris || [], keys.enc, keys.mac),
     };
     payload.passwordHistory = await buildUpdatedPasswordHistory(cipher, draft, keys.enc, keys.mac);
