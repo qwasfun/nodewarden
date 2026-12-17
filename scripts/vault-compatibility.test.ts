@@ -7,7 +7,7 @@ import { handlePublicUploadAttachment } from '../src/handlers/attachments';
 import { cipherToResponse } from '../src/handlers/ciphers';
 import { bytesToBase64, encryptBw, decryptStr } from '../webapp/src/lib/crypto';
 import { decryptSingleCipher } from '../webapp/src/lib/decrypt-cipher';
-import { updateCipher, buildCipherImportPayload, repairCipherKeyMismatches } from '../webapp/src/lib/api/vault';
+import { deleteCipher, updateCipher, buildCipherImportPayload, repairCipherKeyMismatches } from '../webapp/src/lib/api/vault';
 import { importCipherToDraft } from '../webapp/src/lib/app-support';
 import { draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
 import { t as translate } from '../webapp/src/lib/i18n';
@@ -256,11 +256,44 @@ for (const [path, method] of [['/api/ciphers', 'DELETE'], ['/api/ciphers/delete-
   });
 }
 
-test('single POST delete alias is permanent; existing root DELETE still moves an active item to trash', async (ctx) => {
+test('a bulk trash retry preserves the original deletion time and revision', async (ctx) => {
   const f = await fixture(ctx);
+  await f.storage.saveCipher({ ...f.base, deletedAt: revision });
+  await f.storage.saveAttachment(f.attachment);
+  const response = await f.route('/api/ciphers/delete', 'PUT', { ids: [id, id] });
+  assert.equal(response.status, 204);
+  const item = await f.storage.getCipherForUser(id, owner);
+  assert.equal(item?.deletedAt, revision);
+  assert.equal(item?.updatedAt, revision);
+  assert.ok(await f.storage.getAttachment(attachmentId));
+  assert.deepEqual(f.deletedBlobs, []);
+});
+
+test('two Web trash requests leave the item and its attachment recoverable', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.storage.saveAttachment(f.attachment);
+  const trash = () => deleteCipher((path, init) => f.route(path, init!.method!), id);
+  const first = await trash();
+  assert.ok(first.deletedDate);
+  const second = await trash();
+  assert.equal(second?.deletedDate, first.deletedDate);
+  assert.deepEqual(f.deletedBlobs, []);
+  const restored = await f.route(`/api/ciphers/${id}/restore`, 'PUT');
+  assert.equal(restored.status, 200);
+  const item = await (await f.route(`/api/ciphers/${id}`, 'GET')).json() as any;
+  assert.equal(item.deletedDate, null);
+  assert.equal(item.attachments[0].id, attachmentId);
+});
+
+test('retrying root DELETE cannot purge a trashed item, but explicit POST delete can', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.storage.saveAttachment(f.attachment);
   assert.equal((await f.route(`/api/ciphers/${id}`, 'DELETE')).status, 200);
   assert.ok((await f.storage.getCipherForUser(id, owner))?.deletedAt);
+  assert.equal((await f.route(`/api/ciphers/${id}`, 'DELETE')).status, 200);
+  assert.deepEqual(f.deletedBlobs, []);
   assert.equal((await f.route(`/api/ciphers/${id}/delete`, 'POST')).status, 204);
+  assert.deepEqual(f.deletedBlobs, [`${id}/${attachmentId}`]);
   assert.equal(await f.storage.getCipherForUser(id, owner), null);
   assert.equal((await f.route(`/api/ciphers/${otherId}/delete`, 'POST')).status, 404);
 });

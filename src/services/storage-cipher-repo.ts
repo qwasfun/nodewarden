@@ -237,21 +237,23 @@ export async function bulkSoftDeleteCiphers(
   const now = new Date().toISOString();
   const chunkSize = sqlChunkSize(3);
 
+  let changes = 0;
   for (let i = 0; i < uniqueIds.length; i += chunkSize) {
     const chunk = uniqueIds.slice(i, i + chunkSize);
     const placeholders = chunk.map(() => '?').join(',');
-    await db
+    const result = await db
       .prepare(
         `UPDATE ciphers
-         SET deleted_at = ?, updated_at = ?,
+         SET deleted_at = ?, updated_at = ${NEXT_CIPHER_REVISION},
              data = json_remove(data, '$.deletedAt', '$.deletedDate', '$.updatedAt', '$.revisionDate')
-         WHERE user_id = ? AND id IN (${placeholders})`
+         WHERE user_id = ? AND id IN (${placeholders}) AND ${ACTIVE_CIPHER}`
       )
       .bind(now, now, userId, ...chunk)
       .run();
+    changes += result.meta.changes;
   }
 
-  return updateRevisionDate(userId);
+  return changes ? updateRevisionDate(userId) : null;
 }
 
 export async function bulkRestoreCiphers(

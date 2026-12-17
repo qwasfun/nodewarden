@@ -1504,7 +1504,7 @@ export async function updateCipher(
 }
 
 export async function deleteCipher(authedFetch: AuthedFetch, cipherId: string): Promise<Cipher> {
-  const resp = await authedFetch(`/api/ciphers/${encodeURIComponent(cipherId)}`, { method: 'DELETE' });
+  const resp = await authedFetch(`/api/ciphers/${encodeURIComponent(cipherId)}/delete`, { method: 'PUT' });
   if (!resp.ok) throw new Error('Delete item failed');
   return (await parseJson<Cipher>(resp))!;
 }
