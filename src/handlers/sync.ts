@@ -29,7 +29,7 @@ function buildSyncCacheRequest(
 ): Request {
   const url = new URL(request.url);
   const cacheUrl = new URL(
-    `/__nodewarden/cache/sync/${encodeURIComponent(userId)}/${encodeURIComponent(revisionDate)}/${encodeURIComponent(accountPasskeyCacheTag)}/${hasTwoFactorPasskey ? '1' : '0'}/${excludeDomains ? '1' : '0'}/${excludeSends ? '1' : '0'}/${preserveRepairableUris ? '1' : '0'}`,
+    `/__nodewarden/cache/sync/v2/${encodeURIComponent(userId)}/${encodeURIComponent(revisionDate)}/${encodeURIComponent(accountPasskeyCacheTag)}/${hasTwoFactorPasskey ? '1' : '0'}/${excludeDomains ? '1' : '0'}/${excludeSends ? '1' : '0'}/${preserveRepairableUris ? '1' : '0'}`,
     url.origin
   );
   return new Request(cacheUrl.toString(), { method: 'GET' });
@@ -75,9 +75,10 @@ export async function handleSync(request: Request, env: Env, userId: string): Pr
     ].join(':'))
     .join(',');
   const cacheRequest = buildSyncCacheRequest(request, userId, revisionDate, accountPasskeyCacheTag, hasTwoFactorPasskey, excludeDomains, excludeSends, preserveRepairableUris);
-  const cachedResponse = await readSyncCache(cacheRequest);
-  if (cachedResponse) {
-    return cachedResponse;
+  const bypassCache = /(?:^|,)\s*no-cache\s*(?:,|$)/i.test(request.headers.get('Cache-Control') || '');
+  if (!bypassCache) {
+    const cachedResponse = await readSyncCache(cacheRequest);
+    if (cachedResponse) return cachedResponse;
   }
 
   const [ciphers, folders, sends, attachmentsByCipher, domainSettings] = await Promise.all([
@@ -150,6 +151,7 @@ export async function handleSync(request: Request, env: Env, userId: string): Pr
     status: 200,
     headers: {
       'Content-Type': 'application/json',
+      'X-NodeWarden-Revision-Date': revisionDate,
       'Cache-Control': `private, max-age=${Math.max(1, Math.floor(LIMITS.cache.syncResponseTtlMs / 1000))}`,
     },
   });

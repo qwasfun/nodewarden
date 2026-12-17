@@ -6,26 +6,27 @@ export async function getRevisionDate(db: D1Database, userId: string): Promise<s
 
   if (row?.revision_date) return row.revision_date;
 
-  const date = new Date().toISOString();
-  await db
-    .prepare(
-      'INSERT INTO user_revisions(user_id, revision_date) VALUES(?, ?) ' +
-        'ON CONFLICT(user_id) DO NOTHING'
-    )
-    .bind(userId, date)
-    .run();
-
-  return date;
+  // Another request may have initialized the row after our SELECT.
+  const initialized = await db.prepare(`
+    INSERT INTO user_revisions(user_id, revision_date) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET revision_date = user_revisions.revision_date
+    RETURNING revision_date
+  `).bind(userId, new Date().toISOString()).first<{ revision_date: string }>();
+  if (!initialized) throw new Error('Failed to initialize vault revision');
+  return initialized.revision_date;
 }
 
 export async function updateRevisionDate(db: D1Database, userId: string): Promise<string> {
-  const date = new Date().toISOString();
-  await db
-    .prepare(
-      'INSERT INTO user_revisions(user_id, revision_date) VALUES(?, ?) ' +
-        'ON CONFLICT(user_id) DO UPDATE SET revision_date = excluded.revision_date'
+  // The account revision identifies an entire cached sync response. Pick the
+  // next millisecond inside the write, even under clock skew or concurrent writes.
+  const updated = await db.prepare(`
+    INSERT INTO user_revisions(user_id, revision_date) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET revision_date = max(
+      excluded.revision_date,
+      coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', user_revisions.revision_date, '+0.001 seconds'), '')
     )
-    .bind(userId, date)
-    .run();
-  return date;
+    RETURNING revision_date
+  `).bind(userId, new Date().toISOString()).first<{ revision_date: string }>();
+  if (!updated) throw new Error('Failed to update vault revision');
+  return updated.revision_date;
 }
