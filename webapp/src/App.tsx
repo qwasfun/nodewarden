@@ -34,7 +34,7 @@ import {
 import { clearAuditLogs, getAuditLogSettings, listAdminInvites, listAdminUsers, listAuditLogs, saveAuditLogSettings, type AuditLogFilters } from '@/lib/api/admin';
 import { getDomainRules, saveDomainRules } from '@/lib/api/domains';
 import { getSendById, getSends } from '@/lib/api/send';
-import { getCipherById, getFolderById, repairCipherKeyMismatches, repairCipherUriChecksums } from '@/lib/api/vault';
+import { getCipherById, getFolderById, repairVaultCiphers } from '@/lib/api/vault';
 import { getCachedVaultCoreSnapshot, invalidateVaultCoreSyncSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '@/lib/api/vault-sync';
 import { silentlyRepairBackupSettingsIfNeeded } from '@/lib/backup-settings-repair';
 import {
@@ -281,7 +281,7 @@ export default function App() {
     masterPasswordHash?: string | null;
     userVerificationToken?: string | null;
   } | null>(null);
-  const uriChecksumRepairAttemptRef = useRef<string>('');
+  const cipherRepairAttemptRef = useRef<string>('');
   const pendingVaultCoreQueryRefreshRef = useRef<Promise<{ data?: VaultCoreSnapshot } | unknown> | null>(null);
   const pendingVaultCoreRefreshRef = useRef<Promise<unknown> | null>(null);
   const notificationRefreshTimerRef = useRef<number | null>(null);
@@ -1319,7 +1319,7 @@ export default function App() {
     if (session?.accessToken) return;
     repairAttemptRef.current = '';
     loginScopedBackupRepairAuthRef.current = null;
-    uriChecksumRepairAttemptRef.current = '';
+    cipherRepairAttemptRef.current = '';
   }, [session?.accessToken]);
 
   useEffect(() => {
@@ -1362,20 +1362,13 @@ export default function App() {
         setVaultInitialDecryptDone(true);
         if (!session.accessToken) return;
         const repairKey = `${session.accessToken}:${encryptedCiphers.map((cipher) => `${cipher.id}:${cipher.revisionDate || ''}`).join(',')}`;
-        if (uriChecksumRepairAttemptRef.current !== repairKey) {
-          uriChecksumRepairAttemptRef.current = repairKey;
-          void repairCipherKeyMismatches(authedFetch, session, result.ciphers)
-            .then(async (keyMismatchCount) => {
-              if (keyMismatchCount > 0) {
-                await invalidateVaultCoreSyncSnapshot(vaultCacheKey);
-                void refetchVaultCoreData();
-                return;
-              }
-              const uriChecksumCount = await repairCipherUriChecksums(authedFetch, session, result.ciphers);
-              if (uriChecksumCount > 0) {
-                await invalidateVaultCoreSyncSnapshot(vaultCacheKey);
-                void refetchVaultCoreData();
-              }
+        if (cipherRepairAttemptRef.current !== repairKey) {
+          cipherRepairAttemptRef.current = repairKey;
+          void repairVaultCiphers(authedFetch, session, result.ciphers)
+            .then(async (repaired) => {
+              if (!repaired || !active) return;
+              await invalidateVaultCoreSyncSnapshot(vaultCacheKey);
+              void refetchVaultCoreData();
             })
             .catch(() => {
               // Best-effort compatibility repair must not interrupt normal vault loading.

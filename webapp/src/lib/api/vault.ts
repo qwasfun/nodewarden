@@ -510,8 +510,8 @@ function parseFieldType(v: number | string): 0 | 1 | 2 | 3 {
 }
 
 async function encryptTextValue(value: string, enc: Uint8Array, mac: Uint8Array): Promise<string | null> {
-  const s = String(value || '');
-  if (!s.trim()) return null;
+  const s = String(value ?? '');
+  if (!s.length) return null;
   return encryptBw(new TextEncoder().encode(s), enc, mac);
 }
 
@@ -552,217 +552,19 @@ async function encryptPasswordHistory(
     const hasDecryptedPassword = typeof entry?.decPassword === 'string';
     const plainPassword = entry?.decPassword ?? rawPassword;
     const encryptedPassword = hasDecryptedPassword
-      ? await encryptTextValue(plainPassword, enc, mac)
+      ? await encryptBw(new TextEncoder().encode(plainPassword), enc, mac)
       : looksLikeCipherString(rawPassword)
       ? rawPassword
       : await encryptTextValue(plainPassword, enc, mac);
     if (!encryptedPassword) continue;
     out.push({
+      ...stripDecodedObjectFields(entry),
       password: encryptedPassword,
       lastUsedDate: toIsoDateOrNow(entry?.lastUsedDate),
     });
   }
 
   return out.length ? out : null;
-}
-
-function plainCipherValue(decrypted: unknown, raw: unknown = ''): string {
-  if (typeof decrypted === 'string' && !looksLikeCipherString(decrypted)) return decrypted;
-  const value = String(raw ?? '');
-  return looksLikeCipherString(value) ? '' : value;
-}
-
-function draftFromDecryptedCipher(cipher: Cipher): VaultDraft {
-  const type = Number(cipher.type || 1) || 1;
-  const draft: VaultDraft = {
-    id: cipher.id,
-    revisionDate: cipher.revisionDate,
-    type,
-    name: plainCipherValue(cipher.decName, cipher.name).trim() || 'Untitled',
-    notes: plainCipherValue(cipher.decNotes, cipher.notes),
-    favorite: !!cipher.favorite,
-    reprompt: Number(cipher.reprompt || 0) === 1,
-    folderId: cipher.folderId || '',
-    loginUsername: '',
-    loginPassword: '',
-    loginTotp: '',
-    loginUris: [{ uri: '', match: null, originalUri: '', extra: {} }],
-    loginFido2Credentials: [],
-    cardholderName: '',
-    cardNumber: '',
-    cardBrand: '',
-    cardExpMonth: '',
-    cardExpYear: '',
-    cardCode: '',
-    identTitle: '',
-    identFirstName: '',
-    identMiddleName: '',
-    identLastName: '',
-    identUsername: '',
-    identCompany: '',
-    identSsn: '',
-    identPassportNumber: '',
-    identLicenseNumber: '',
-    identEmail: '',
-    identPhone: '',
-    identAddress1: '',
-    identAddress2: '',
-    identAddress3: '',
-    identCity: '',
-    identState: '',
-    identPostalCode: '',
-    identCountry: '',
-    sshPrivateKey: '',
-    sshPublicKey: '',
-    sshFingerprint: '',
-    bankName: '',
-    bankNameOnAccount: '',
-    bankAccountType: '',
-    bankAccountNumber: '',
-    bankRoutingNumber: '',
-    bankBranchNumber: '',
-    bankPin: '',
-    bankSwiftCode: '',
-    bankIban: '',
-    bankContactPhone: '',
-    licenseFirstName: '',
-    licenseMiddleName: '',
-    licenseLastName: '',
-    licenseDateOfBirth: '',
-    licenseNumber: '',
-    licenseIssuingCountry: '',
-    licenseIssuingState: '',
-    licenseIssueDate: '',
-    licenseExpirationDate: '',
-    licenseIssuingAuthority: '',
-    licenseClass: '',
-    passportSurname: '',
-    passportGivenName: '',
-    passportDateOfBirth: '',
-    passportSex: '',
-    passportBirthPlace: '',
-    passportNationality: '',
-    passportIssuingCountry: '',
-    passportNumber: '',
-    passportType: '',
-    passportNationalIdentificationNumber: '',
-    passportIssuingAuthority: '',
-    passportIssueDate: '',
-    passportExpirationDate: '',
-    customFields: [],
-  };
-
-  draft.customFields = (cipher.fields || []).map((field) => ({
-    ...cipherFieldMetadata(field),
-    type: parseFieldType(field.type ?? 0),
-    label: plainCipherValue(field.decName, field.name).trim(),
-    value: plainCipherValue(field.decValue, field.value),
-  }));
-
-  if (type === 1 && cipher.login) {
-    draft.loginUsername = plainCipherValue(cipher.login.decUsername, cipher.login.username);
-    draft.loginPassword = plainCipherValue(cipher.login.decPassword, cipher.login.password);
-    draft.loginTotp = plainCipherValue(cipher.login.decTotp, cipher.login.totp);
-    draft.loginFido2Credentials = Array.isArray(cipher.login.fido2Credentials)
-      ? cipher.login.fido2Credentials.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
-      : [];
-    const seenUris = new Set<string>();
-    const uris = (cipher.login.uris || [])
-      .map((entry) => {
-        const uri = plainCipherValue(entry.decUri, entry.uri).trim();
-        const extra = { ...(entry as Record<string, unknown>) };
-        delete extra.uri;
-        delete extra.uriChecksum;
-        delete extra.match;
-        delete extra.decUri;
-        return {
-          uri,
-          match: typeof entry.match === 'number' && Number.isFinite(entry.match) ? entry.match : null,
-          originalUri: '',
-          extra,
-        };
-      })
-      .filter((entry) => {
-        if (!entry.uri) return false;
-        const key = entry.uri.toLowerCase();
-        if (seenUris.has(key)) return false;
-        seenUris.add(key);
-        return true;
-      });
-    draft.loginUris = uris.length ? uris : draft.loginUris;
-  } else if (type === 3 && cipher.card) {
-    draft.cardholderName = plainCipherValue(cipher.card.decCardholderName, cipher.card.cardholderName);
-    draft.cardNumber = plainCipherValue(cipher.card.decNumber, cipher.card.number);
-    draft.cardBrand = plainCipherValue(cipher.card.decBrand, cipher.card.brand);
-    draft.cardExpMonth = plainCipherValue(cipher.card.decExpMonth, cipher.card.expMonth);
-    draft.cardExpYear = plainCipherValue(cipher.card.decExpYear, cipher.card.expYear);
-    draft.cardCode = plainCipherValue(cipher.card.decCode, cipher.card.code);
-  } else if (type === 4 && cipher.identity) {
-    draft.identTitle = plainCipherValue(cipher.identity.decTitle, cipher.identity.title);
-    draft.identFirstName = plainCipherValue(cipher.identity.decFirstName, cipher.identity.firstName);
-    draft.identMiddleName = plainCipherValue(cipher.identity.decMiddleName, cipher.identity.middleName);
-    draft.identLastName = plainCipherValue(cipher.identity.decLastName, cipher.identity.lastName);
-    draft.identUsername = plainCipherValue(cipher.identity.decUsername, cipher.identity.username);
-    draft.identCompany = plainCipherValue(cipher.identity.decCompany, cipher.identity.company);
-    draft.identSsn = plainCipherValue(cipher.identity.decSsn, cipher.identity.ssn);
-    draft.identPassportNumber = plainCipherValue(cipher.identity.decPassportNumber, cipher.identity.passportNumber);
-    draft.identLicenseNumber = plainCipherValue(cipher.identity.decLicenseNumber, cipher.identity.licenseNumber);
-    draft.identEmail = plainCipherValue(cipher.identity.decEmail, cipher.identity.email);
-    draft.identPhone = plainCipherValue(cipher.identity.decPhone, cipher.identity.phone);
-    draft.identAddress1 = plainCipherValue(cipher.identity.decAddress1, cipher.identity.address1);
-    draft.identAddress2 = plainCipherValue(cipher.identity.decAddress2, cipher.identity.address2);
-    draft.identAddress3 = plainCipherValue(cipher.identity.decAddress3, cipher.identity.address3);
-    draft.identCity = plainCipherValue(cipher.identity.decCity, cipher.identity.city);
-    draft.identState = plainCipherValue(cipher.identity.decState, cipher.identity.state);
-    draft.identPostalCode = plainCipherValue(cipher.identity.decPostalCode, cipher.identity.postalCode);
-    draft.identCountry = plainCipherValue(cipher.identity.decCountry, cipher.identity.country);
-  } else if (type === 5 && cipher.sshKey) {
-    draft.sshPrivateKey = plainCipherValue(cipher.sshKey.decPrivateKey, cipher.sshKey.privateKey);
-    draft.sshPublicKey = plainCipherValue(cipher.sshKey.decPublicKey, cipher.sshKey.publicKey);
-    draft.sshFingerprint = plainCipherValue(
-      cipher.sshKey.decFingerprint,
-      cipher.sshKey.keyFingerprint || cipher.sshKey.fingerprint
-    );
-  } else if (type === 6 && cipher.bankAccount) {
-    draft.bankName = plainCipherValue(cipher.bankAccount.decBankName, cipher.bankAccount.bankName);
-    draft.bankNameOnAccount = plainCipherValue(cipher.bankAccount.decNameOnAccount, cipher.bankAccount.nameOnAccount);
-    draft.bankAccountType = plainCipherValue(cipher.bankAccount.decAccountType, cipher.bankAccount.accountType);
-    draft.bankAccountNumber = plainCipherValue(cipher.bankAccount.decAccountNumber, cipher.bankAccount.accountNumber);
-    draft.bankRoutingNumber = plainCipherValue(cipher.bankAccount.decRoutingNumber, cipher.bankAccount.routingNumber);
-    draft.bankBranchNumber = plainCipherValue(cipher.bankAccount.decBranchNumber, cipher.bankAccount.branchNumber);
-    draft.bankPin = plainCipherValue(cipher.bankAccount.decPin, cipher.bankAccount.pin);
-    draft.bankSwiftCode = plainCipherValue(cipher.bankAccount.decSwiftCode, cipher.bankAccount.swiftCode);
-    draft.bankIban = plainCipherValue(cipher.bankAccount.decIban, cipher.bankAccount.iban);
-    draft.bankContactPhone = plainCipherValue(cipher.bankAccount.decBankContactPhone, cipher.bankAccount.bankContactPhone);
-  } else if (type === 7 && cipher.driversLicense) {
-    draft.licenseFirstName = plainCipherValue(cipher.driversLicense.decFirstName, cipher.driversLicense.firstName);
-    draft.licenseMiddleName = plainCipherValue(cipher.driversLicense.decMiddleName, cipher.driversLicense.middleName);
-    draft.licenseLastName = plainCipherValue(cipher.driversLicense.decLastName, cipher.driversLicense.lastName);
-    draft.licenseDateOfBirth = plainCipherValue(cipher.driversLicense.decDateOfBirth, cipher.driversLicense.dateOfBirth);
-    draft.licenseNumber = plainCipherValue(cipher.driversLicense.decLicenseNumber, cipher.driversLicense.licenseNumber);
-    draft.licenseIssuingCountry = plainCipherValue(cipher.driversLicense.decIssuingCountry, cipher.driversLicense.issuingCountry);
-    draft.licenseIssuingState = plainCipherValue(cipher.driversLicense.decIssuingState, cipher.driversLicense.issuingState);
-    draft.licenseIssueDate = plainCipherValue(cipher.driversLicense.decIssueDate, cipher.driversLicense.issueDate);
-    draft.licenseExpirationDate = plainCipherValue(cipher.driversLicense.decExpirationDate, cipher.driversLicense.expirationDate);
-    draft.licenseIssuingAuthority = plainCipherValue(cipher.driversLicense.decIssuingAuthority, cipher.driversLicense.issuingAuthority);
-    draft.licenseClass = plainCipherValue(cipher.driversLicense.decLicenseClass, cipher.driversLicense.licenseClass);
-  } else if (type === 8 && cipher.passport) {
-    draft.passportSurname = plainCipherValue(cipher.passport.decSurname, cipher.passport.surname);
-    draft.passportGivenName = plainCipherValue(cipher.passport.decGivenName, cipher.passport.givenName);
-    draft.passportDateOfBirth = plainCipherValue(cipher.passport.decDateOfBirth, cipher.passport.dateOfBirth);
-    draft.passportSex = plainCipherValue(cipher.passport.decSex, cipher.passport.sex);
-    draft.passportBirthPlace = plainCipherValue(cipher.passport.decBirthPlace, cipher.passport.birthPlace);
-    draft.passportNationality = plainCipherValue(cipher.passport.decNationality, cipher.passport.nationality);
-    draft.passportIssuingCountry = plainCipherValue(cipher.passport.decIssuingCountry, cipher.passport.issuingCountry);
-    draft.passportNumber = plainCipherValue(cipher.passport.decPassportNumber, cipher.passport.passportNumber);
-    draft.passportType = plainCipherValue(cipher.passport.decPassportType, cipher.passport.passportType);
-    draft.passportNationalIdentificationNumber = plainCipherValue(cipher.passport.decNationalIdentificationNumber, cipher.passport.nationalIdentificationNumber);
-    draft.passportIssuingAuthority = plainCipherValue(cipher.passport.decIssuingAuthority, cipher.passport.issuingAuthority);
-    draft.passportIssueDate = plainCipherValue(cipher.passport.decIssueDate, cipher.passport.issueDate);
-    draft.passportExpirationDate = plainCipherValue(cipher.passport.decExpirationDate, cipher.passport.expirationDate);
-  }
-
-  return draft;
 }
 
 async function buildUpdatedPasswordHistory(
@@ -777,7 +579,7 @@ async function buildUpdatedPasswordHistory(
   const passwordChanged = currentPassword !== nextPassword;
   const history = await encryptPasswordHistory(existingHistory, enc, mac);
 
-  if (!passwordChanged || !currentPassword.trim()) {
+  if (!passwordChanged || !currentPassword.length) {
     return history;
   }
 
@@ -931,179 +733,36 @@ async function getCipherKeys(
   return { enc: userEnc, mac: userMac, key: null };
 }
 
+// Checksum repair must authenticate the URL itself. A decoded display value may
+// be stale, and trimming it changes the bytes that other clients will check.
 async function repairCipherLoginUris(
-  cipher: Cipher,
+  login: CipherLoginData,
   enc: Uint8Array,
-  mac: Uint8Array
-): Promise<{ login: Cipher['login']; changed: boolean }> {
-  if (!cipher.login || !Array.isArray(cipher.login.uris)) {
-    return { login: cipher.login ?? null, changed: false };
-  }
-
+  mac: Uint8Array,
+  replacements: Map<string, string>
+): Promise<CipherLoginData | null> {
+  const uris = [...(login.uris || [])];
   let changed = false;
-  const uris: Array<Record<string, unknown>> = [];
-
-  for (const entry of cipher.login.uris) {
-    if (!entry || typeof entry !== 'object') continue;
-    const { decUri: _decUri, ...encryptedEntry } = entry as Record<string, unknown>;
-    const rawUri = typeof entry.uri === 'string' ? entry.uri.trim() : '';
-    if (!looksLikeCipherString(rawUri)) {
-      uris.push({ ...encryptedEntry });
-      continue;
-    }
-
-    let clearUri = '';
-    let rawUriUsesCurrentKey = false;
+  for (const [index, entry] of uris.entries()) {
+    if (!entry.uri?.startsWith('2.')) continue;
+    const uri = replacements.get(entry.uri) ?? entry.uri;
+    let expected: string;
     try {
-      clearUri = (await decryptStr(rawUri, enc, mac)).trim();
-      rawUriUsesCurrentKey = !!clearUri;
+      expected = await sha256Base64(await decryptBw(uri, enc, mac));
     } catch {
-      const fallbackUri = String(entry.decUri || '').trim();
-      if (fallbackUri && !looksLikeCipherString(fallbackUri)) {
-        clearUri = fallbackUri;
-      }
-    }
-
-    if (!clearUri) {
-      uris.push({ ...encryptedEntry });
       continue;
     }
-
-    const expectedChecksum = await sha256Base64(clearUri);
-    let currentChecksumOk = false;
-    const rawChecksum = typeof entry.uriChecksum === 'string' ? entry.uriChecksum.trim() : '';
-    if (looksLikeCipherString(rawChecksum)) {
+    if (entry.uriChecksum?.startsWith('2.')) {
       try {
-        currentChecksumOk = (await decryptStr(rawChecksum, enc, mac)) === expectedChecksum;
+        if (await decryptStr(entry.uriChecksum, enc, mac) === expected) continue;
       } catch {
-        currentChecksumOk = false;
+        // A checksum can be rebuilt from the authenticated URL.
       }
     }
-
-    if (currentChecksumOk && rawUriUsesCurrentKey) {
-      uris.push({ ...encryptedEntry });
-      continue;
-    }
-
-    const repairedUri = rawUriUsesCurrentKey ? rawUri : await encryptTextValue(clearUri, enc, mac);
-    const repairedChecksum = currentChecksumOk
-      ? rawChecksum
-      : await encryptTextValue(expectedChecksum, enc, mac);
-
-    uris.push({
-      ...encryptedEntry,
-      uri: repairedUri || rawUri,
-      uriChecksum: repairedChecksum,
-      match: typeof entry.match === 'number' && Number.isFinite(entry.match) ? entry.match : null,
-    });
+    uris[index] = { ...entry, uriChecksum: await encryptTextValue(expected, enc, mac) };
     changed = true;
   }
-
-  const {
-    decUsername: _decUsername,
-    decPassword: _decPassword,
-    decTotp: _decTotp,
-    ...encryptedLogin
-  } = cipher.login as Record<string, unknown>;
-
-  return {
-    login: {
-      ...encryptedLogin,
-      uris: uris as CipherLoginData['uris'],
-    } as CipherLoginData,
-    changed,
-  };
-}
-
-export async function repairCipherUriChecksums(
-  authedFetch: AuthedFetch,
-  session: SessionState,
-  ciphers: Cipher[]
-): Promise<number> {
-  if (!session.symEncKey || !session.symMacKey || !Array.isArray(ciphers) || ciphers.length === 0) {
-    return 0;
-  }
-
-  const userEnc = base64ToBytes(session.symEncKey);
-  const userMac = base64ToBytes(session.symMacKey);
-  let repaired = 0;
-
-  for (const cipher of ciphers) {
-    if (!cipher?.id || cipher.type !== 1 || !cipher.login || !Array.isArray(cipher.login.uris)) continue;
-    let keys: { enc: Uint8Array; mac: Uint8Array; key: string | null } = {
-      enc: userEnc,
-      mac: userMac,
-      key: null,
-    };
-    if (looksLikeCipherString(cipher.key)) {
-      let itemKey: Uint8Array;
-      try {
-        itemKey = await decryptBw(String(cipher.key).trim(), userEnc, userMac);
-      } catch {
-        continue;
-      }
-      if (itemKey.length < 64) continue;
-      keys = { enc: itemKey.slice(0, 32), mac: itemKey.slice(32, 64), key: String(cipher.key).trim() };
-    }
-    const repair = await repairCipherLoginUris(cipher, keys.enc, keys.mac);
-    if (!repair.changed) continue;
-
-    const payload: Record<string, unknown> = {
-      type: cipher.type,
-      folderId: cipher.folderId ?? null,
-      favorite: !!cipher.favorite,
-      reprompt: cipher.reprompt ?? 0,
-      name: cipher.name ?? null,
-      notes: cipher.notes ?? null,
-      login: repair.login,
-      fields: Array.isArray(cipher.fields)
-        ? cipher.fields.map(({ decName: _decName, decValue: _decValue, ...field }) => field)
-        : null,
-      lastKnownRevisionDate: cipher.revisionDate ?? null,
-      preserveRevisionDate: true,
-    };
-    if (keys.key) payload.key = keys.key;
-
-    const resp = await authedFetch(`/api/ciphers/${encodeURIComponent(cipher.id)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', [NODEWARDEN_WEB_REPAIR_HEADER]: '1' },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) throw new Error(await parseErrorMessage(resp, 'Repair URI checksum failed'));
-    repaired += 1;
-  }
-
-  return repaired;
-}
-
-function getCipherKeyMismatchProbes(cipher: Cipher): string[] {
-  const candidates = [
-    cipher.name,
-    cipher.notes,
-    cipher.login?.username,
-    cipher.login?.password,
-    cipher.login?.totp,
-    ...(cipher.login?.uris || []).map((uri) => uri.uri),
-    cipher.card?.cardholderName,
-    cipher.card?.number,
-    cipher.identity?.title,
-    cipher.identity?.firstName,
-    cipher.sshKey?.privateKey,
-    cipher.bankAccount?.bankName,
-    cipher.bankAccount?.accountNumber,
-    cipher.driversLicense?.licenseNumber,
-    cipher.passport?.passportNumber,
-    ...(cipher.fields || []).flatMap((field) => [field.name, field.value]),
-  ];
-  const probes: string[] = [];
-  const seen = new Set<string>();
-  for (const value of candidates) {
-    const probe = String(value || '').trim();
-    if (!looksLikeCipherString(probe) || seen.has(probe)) continue;
-    seen.add(probe);
-    probes.push(probe);
-  }
-  return probes;
+  return changed ? { ...login, uris } : null;
 }
 
 function isResolvedEncryptedField(raw: unknown, decrypted: unknown): boolean {
@@ -1112,10 +771,8 @@ function isResolvedEncryptedField(raw: unknown, decrypted: unknown): boolean {
   return typeof decrypted === 'string' && !looksLikeCipherString(decrypted);
 }
 
-export function hasUnresolvedEncryptedFields(cipher: Cipher): boolean {
-  if (cipher.unresolved) return true;
-  if (looksLikeCipherString(cipher.name || '') && !String(cipher.decName || '').trim()) return true;
-  const checks: Array<[unknown, unknown]> = [
+function encryptedFieldPairs(cipher: Cipher): Array<[unknown, unknown]> {
+  return [
     [cipher.name, cipher.decName],
     [cipher.notes, cipher.decNotes],
     [cipher.login?.username, cipher.login?.decUsername],
@@ -1189,98 +846,123 @@ export function hasUnresolvedEncryptedFields(cipher: Cipher): boolean {
     ]),
     ...(cipher.passwordHistory || []).map((entry) => [entry.password, entry.decPassword] as [unknown, unknown]),
   ];
-
-  return checks.some(([raw, decrypted]) => !isResolvedEncryptedField(raw, decrypted));
 }
 
-function hasEncryptedPasskeyFields(cipher: Cipher): boolean {
-  const fido2EncryptedFields = (cipher.login?.fido2Credentials || []).flatMap((credential) => [
-    credential?.credentialId,
-    credential?.keyType,
-    credential?.keyAlgorithm,
-    credential?.keyCurve,
-    credential?.keyValue,
-    credential?.rpId,
-    credential?.rpName,
-    credential?.userHandle,
-    credential?.userName,
-    credential?.userDisplayName,
-    credential?.counter,
-    credential?.discoverable,
-  ]);
-  return fido2EncryptedFields.some((value) => looksLikeCipherString(String(value ?? '')));
+export function hasUnresolvedEncryptedFields(cipher: Cipher): boolean {
+  if (cipher.unresolved) return true;
+  if (looksLikeCipherString(cipher.name || '') && !String(cipher.decName || '').trim()) return true;
+  return encryptedFieldPairs(cipher).some(([raw, decrypted]) => !isResolvedEncryptedField(raw, decrypted));
 }
 
-async function hasItemKeyFieldMismatch(
+// Repair encrypted bytes directly. Rebuilding a user-editable draft would
+// normalize empty strings, whitespace, URL lists and future client metadata.
+async function rewrapLegacyFields(
   cipher: Cipher,
   userEnc: Uint8Array,
-  userMac: Uint8Array
-): Promise<boolean> {
-  if (!looksLikeCipherString(cipher.key)) return false;
-  const probes = getCipherKeyMismatchProbes(cipher);
-  if (probes.length === 0) return false;
-
-  let itemKey: Uint8Array;
-  try {
-    itemKey = await decryptBw(String(cipher.key).trim(), userEnc, userMac);
-  } catch {
-    return false;
-  }
-  if (itemKey.length < 64) return false;
-
-  const itemEnc = itemKey.slice(0, 32);
-  const itemMac = itemKey.slice(32, 64);
-  for (const probe of probes) {
+  userMac: Uint8Array,
+  { enc, mac }: { enc: Uint8Array; mac: Uint8Array }
+): Promise<Map<string, string> | null> {
+  const replacements = new Map<string, string>();
+  const fields = new Set(encryptedFieldPairs(cipher).map(([raw]) => raw));
+  for (const field of fields) {
+    if (!field) continue;
+    if (typeof field !== 'string' || !field.startsWith('2.')) return null;
     try {
-      await decryptStr(probe, itemEnc, itemMac);
+      await decryptBw(field, enc, mac);
       continue;
     } catch {
-      // Try the legacy user-key field path below.
+      // Only migrate a field that authenticates under the user key.
     }
-
     try {
-      await decryptStr(probe, userEnc, userMac);
-      return true;
+      const original = await decryptBw(field, userEnc, userMac);
+      const encrypted = await encryptBw(original, enc, mac);
+      const check = await decryptBw(encrypted, enc, mac);
+      if (check.length !== original.length || !check.every((byte, i) => byte === original[i])) return null;
+      replacements.set(field, encrypted);
     } catch {
-      // Keep scanning in case another field reveals a repairable mismatch.
+      return null;
     }
   }
-
-  return false;
+  return replacements;
 }
 
-export async function repairCipherKeyMismatches(
+function buildRewrappedPayload(cipher: Cipher, replacements: Map<string, string>): Record<string, unknown> {
+  function replace(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(replace);
+    if (!value || typeof value !== 'object') return value;
+    const encrypted = stripDecodedObjectFields(value);
+    for (const [key, raw] of Object.entries(encrypted)) {
+      const decoded = key === 'keyFingerprint' ? 'decFingerprint' : `dec${key.charAt(0).toUpperCase()}${key.slice(1)}`;
+      if (typeof raw === 'string' && Object.hasOwn(value, decoded)) {
+        encrypted[key] = replacements.get(raw) ?? raw;
+      } else if (raw && typeof raw === 'object') {
+        encrypted[key] = replace(raw);
+      }
+    }
+    return encrypted;
+  }
+  return {
+    type: cipher.type, key: cipher.key, folderId: cipher.folderId ?? null,
+    favorite: !!cipher.favorite, reprompt: cipher.reprompt ?? 0,
+    name: replacements.get(cipher.name ?? '') ?? cipher.name,
+    notes: replacements.get(cipher.notes ?? '') ?? cipher.notes,
+    login: replace(cipher.login), card: replace(cipher.card), identity: replace(cipher.identity),
+    sshKey: replace(cipher.sshKey), bankAccount: replace(cipher.bankAccount),
+    driversLicense: replace(cipher.driversLicense), passport: replace(cipher.passport),
+    fields: replace(cipher.fields), passwordHistory: replace(cipher.passwordHistory),
+    lastKnownRevisionDate: cipher.revisionDate, preserveRevisionDate: true,
+  };
+}
+
+// Keep each repair to one write. The item revision intentionally stays the same,
+// so a second write built from the original snapshot could undo the first.
+export async function repairVaultCiphers(
   authedFetch: AuthedFetch,
   session: SessionState,
-  ciphers: Cipher[]
+  ciphers: Cipher[],
+  mode: 'all' | 'keys' | 'uris' = 'all'
 ): Promise<number> {
-  if (!session.symEncKey || !session.symMacKey || !Array.isArray(ciphers) || ciphers.length === 0) {
-    return 0;
-  }
-
+  if (!session.symEncKey || !session.symMacKey || !ciphers?.length) return 0;
   const userEnc = base64ToBytes(session.symEncKey);
   const userMac = base64ToBytes(session.symMacKey);
   let repaired = 0;
-
   for (const cipher of ciphers) {
-    if (!cipher?.id || !looksLikeCipherString(cipher.key)) continue;
-    if (hasUnresolvedEncryptedFields(cipher) || hasEncryptedPasskeyFields(cipher)) continue;
-    if (!(await hasItemKeyFieldMismatch(cipher, userEnc, userMac))) continue;
-    const draft = draftFromDecryptedCipher(cipher);
-    // Leave nameless fields with data for the user to label in the editor.
-    if (draft.customFields.some(hasUnlabelledFieldData)) continue;
-    await updateCipher(
-      authedFetch,
-      session,
-      cipher,
-      draft,
-      { preserveRevisionDate: true },
-      { webRepair: true }
-    );
+    if (!cipher?.id || !cipher.revisionDate || cipher.login?.fido2Credentials?.length) continue;
+    const checkKey = mode !== 'uris' && !!cipher.key;
+    const checkUrls = cipher.type === 1 && !!cipher.login?.uris?.length;
+    if (!checkKey && (!checkUrls || mode === 'keys')) continue;
+    if (hasUnresolvedEncryptedFields(cipher)) continue;
+    const keys = await getCipherKeys(cipher, userEnc, userMac);
+    if (cipher.key && !keys.key?.startsWith('2.')) continue;
+    const replacements = checkKey
+      ? await rewrapLegacyFields(cipher, userEnc, userMac, keys)
+      : new Map<string, string>();
+    if (!replacements || (mode === 'keys' && !replacements.size)) continue;
+    const login = checkUrls && cipher.login
+      ? await repairCipherLoginUris(cipher.login, keys.enc, keys.mac, replacements)
+      : null;
+    if (!replacements.size && !login) continue;
+
+    const payload = buildRewrappedPayload(login ? { ...cipher, login } : cipher, replacements);
+    const resp = await authedFetch('/api/ciphers/' + encodeURIComponent(cipher.id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', [NODEWARDEN_WEB_REPAIR_HEADER]: '1' },
+      body: JSON.stringify(payload),
+    });
+    // A stale, deleted or incompatible record must not stop unrelated repairs.
+    if (resp.status === 400 || resp.status === 404 || resp.status === 409) continue;
+    if (!resp.ok) throw createApiError(await parseErrorMessage(resp, t('txt_update_item_failed')), resp.status);
     repaired += 1;
   }
-
   return repaired;
+}
+
+export function repairCipherKeyMismatches(authedFetch: AuthedFetch, session: SessionState, ciphers: Cipher[]) {
+  return repairVaultCiphers(authedFetch, session, ciphers, 'keys');
+}
+
+export function repairCipherUriChecksums(authedFetch: AuthedFetch, session: SessionState, ciphers: Cipher[]) {
+  return repairVaultCiphers(authedFetch, session, ciphers, 'uris');
 }
 
 async function buildCipherPayload(
@@ -1292,6 +974,7 @@ async function buildCipherPayload(
   const userEnc = base64ToBytes(session.symEncKey);
   const userMac = base64ToBytes(session.symMacKey);
   const keys = await getCipherKeys(cipher, userEnc, userMac);
+  if (cipher?.key && !keys.key) throw new Error(t('txt_decrypt_failed_2'));
   const type = Number(draft.type || cipher?.type || 1);
   const now = new Date().toISOString();
 
@@ -1377,11 +1060,13 @@ async function buildCipherPayload(
       country: await encryptTextValue(draft.identCountry, keys.enc, keys.mac),
     };
   } else if (type === 5) {
-    const encryptedFingerprint = await encryptTextValue(draft.sshFingerprint, keys.enc, keys.mac);
+    // All three encrypted strings are required, including empty public fields.
+    const encryptSsh = (value: string) => encryptBw(new TextEncoder().encode(value ?? ''), keys.enc, keys.mac);
+    const encryptedFingerprint = await encryptSsh(draft.sshFingerprint);
     payload.sshKey = {
       ...stripDecodedObjectFields(cipher?.sshKey),
-      privateKey: await encryptTextValue(draft.sshPrivateKey, keys.enc, keys.mac),
-      publicKey: await encryptTextValue(draft.sshPublicKey, keys.enc, keys.mac),
+      privateKey: await encryptSsh(draft.sshPrivateKey),
+      publicKey: await encryptSsh(draft.sshPublicKey),
       keyFingerprint: encryptedFingerprint,
       fingerprint: encryptedFingerprint,
     };

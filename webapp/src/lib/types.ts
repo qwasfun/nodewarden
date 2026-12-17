@@ -232,6 +232,7 @@ export interface CipherField {
 }
 
 export interface CipherPasswordHistoryEntry {
+  [key: string]: unknown;
   password?: string | null;
   lastUsedDate?: string | null;
   decPassword?: string;

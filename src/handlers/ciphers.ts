@@ -176,6 +176,23 @@ function isStaleCipherUpdate(existingUpdatedAt: string, clientRevisionDate: unkn
   return existingTs > clientTs;
 }
 
+// A background repair may replace encrypted strings and supply missing
+// checksums. It must never remove stored fields or shorten a collection, even
+// when an older Web client only received a filtered compatibility response.
+function preservesRepairData(before: unknown, after: unknown): boolean {
+  if (before == null || before === after) return true;
+  if (Array.isArray(before)) {
+    return Array.isArray(after) && before.length === after.length
+      && before.every((entry, index) => preservesRepairData(entry, after[index]));
+  }
+  if (typeof before === 'object') {
+    if (!after || typeof after !== 'object' || Array.isArray(after)) return false;
+    return Object.entries(before).every(([key, value]) =>
+      preservesRepairData(value, (after as Record<string, unknown>)[key]));
+  }
+  return isValidEncString(before) && isValidEncString(after);
+}
+
 function syncCipherComputedAliases(cipher: Cipher): Cipher {
   cipher.archivedDate = cipher.archivedAt ?? null;
   cipher.deletedDate = cipher.deletedAt ?? null;
@@ -305,7 +322,9 @@ function normalizeCipherForStorage(cipher: Cipher, { keepStoredLogin = false } =
     cipher.login = normalizeCipherLoginForStorage(cipher.login);
     delete cipher.Login;
   }
-  cipher.sshKey = normalizeCipherSshKeyForCompatibility(cipher.sshKey);
+  // Leave incomplete input visible to validation. Response shaping may hide
+  // a malformed key from older clients, but a write must never erase it.
+  cipher.sshKey = normalizeCipherSshKeyForCompatibility(cipher.sshKey) ?? cipher.sshKey;
   cipher.folderId = normalizeOptionalId(cipher.folderId);
   const hasArchivedAt = Object.prototype.hasOwnProperty.call(cipher as object, 'archivedAt');
   cipher.archivedAt = hasArchivedAt
@@ -470,11 +489,11 @@ export function validateCipherEncryptedFieldsForCompatibility(cipher: Cipher): s
 
   // Validate SSH key fields — all three must be encrypted strings.
   const sshKey = cipher.sshKey as any;
-  if (sshKey && typeof sshKey === 'object') {
-    if (sshKey.privateKey != null && !isValidEncString(sshKey.privateKey)) return 'SSH key private key must be an encrypted string.';
-    if (sshKey.publicKey != null && !isValidEncString(sshKey.publicKey)) return 'SSH key public key must be an encrypted string.';
+  if (sshKey != null) {
+    if (!isValidEncString(sshKey.privateKey)) return 'SSH key private key must be an encrypted string.';
+    if (!isValidEncString(sshKey.publicKey)) return 'SSH key public key must be an encrypted string.';
     const fingerprint = sshKey.keyFingerprint ?? sshKey.fingerprint;
-    if (fingerprint != null && !isValidEncString(fingerprint)) return 'SSH key fingerprint must be an encrypted string.';
+    if (!isValidEncString(fingerprint)) return 'SSH key fingerprint must be an encrypted string.';
   }
 
   const typedEncryptedObjects: Array<[string, any, readonly string[]]> = [
@@ -1095,7 +1114,8 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
     return errorResponse('Cipher key encryption is not supported by this server. Resync the client and try again.', 400);
   }
 
-  if (isStaleCipherUpdate(existingCipher.updatedAt, incomingRevisionDate)) {
+  if (isStaleCipherUpdate(existingCipher.updatedAt, incomingRevisionDate)
+      || (preserveRevisionDate && incomingRevisionDate !== existingCipher.updatedAt)) {
     return errorResponse('The client copy of this cipher is out of date. Resync the client and try again.', 400);
   }
 
@@ -1149,6 +1169,9 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   cipher.notes = readNullableFullUpdateField<string>(cipherData, ['notes', 'Notes']);
   cipher.fields = readNullableFullUpdateField<Cipher['fields']>(cipherData, ['fields', 'Fields']);
   normalizeCipherForStorage(cipher, { keepStoredLogin });
+  if (preserveRevisionDate && (cipher.key !== existingCipher.key || !preservesRepairData(existingCipher, cipher))) {
+    return errorResponse('Cipher repair would discard existing data. Resync the client and try again.', 400);
+  }
   const compatibilityError = validateCipherEncryptedFieldsForCompatibility(cipher);
   if (compatibilityError) return errorResponse(compatibilityError, 400);
 

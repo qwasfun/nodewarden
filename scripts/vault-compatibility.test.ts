@@ -5,9 +5,9 @@ import { StorageService } from '../src/services/storage';
 import { handleAuthenticatedRoute } from '../src/router-authenticated';
 import { handlePublicUploadAttachment } from '../src/handlers/attachments';
 import { cipherToResponse } from '../src/handlers/ciphers';
-import { bytesToBase64, encryptBw, decryptStr } from '../webapp/src/lib/crypto';
+import { bytesToBase64, encryptBw, decryptStr, sha256Base64 } from '../webapp/src/lib/crypto';
 import { decryptSingleCipher } from '../webapp/src/lib/decrypt-cipher';
-import { deleteCipher, updateCipher, buildCipherImportPayload, repairCipherKeyMismatches } from '../webapp/src/lib/api/vault';
+import { deleteCipher, updateCipher, buildCipherImportPayload, repairCipherKeyMismatches, repairCipherUriChecksums, repairVaultCiphers } from '../webapp/src/lib/api/vault';
 import { importCipherToDraft } from '../webapp/src/lib/app-support';
 import { draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
 import { t as translate } from '../webapp/src/lib/i18n';
@@ -592,4 +592,176 @@ test('automatic item-key repair preserves linked metadata and the intentional re
   assert.equal(await decryptStr(saved.name, itemEnc, itemMac), 'Initial title');
   assert.equal(await decryptStr(saved.fields![0].name!, itemEnc, itemMac), 'Linked username');
   assert.equal('lastKnownRevisionDate' in saved, false);
+});
+
+const itemEnc = new Uint8Array(32).fill(3);
+const itemMac = new Uint8Array(32).fill(4);
+const wrapItemKey = () => encryptBw(new Uint8Array([...itemEnc, ...itemMac]), enc, mac);
+
+function vaultFetch(f: Awaited<ReturnType<typeof fixture>>) {
+  return (path: string, init?: RequestInit) => f.route(
+    path, init?.method ?? 'GET', init?.body ? JSON.parse(String(init.body)) : undefined,
+    init?.headers as Record<string, string> | undefined
+  );
+}
+
+test('repair of an SSH key with encrypted empty public fields preserves the private key and extensions', async (ctx) => {
+  const f = await fixture(ctx);
+  const extra = await encrypt('extension');
+  const sshKey = {
+    privateKey: await encrypt('  private key\n'), publicKey: await encrypt(''), keyFingerprint: await encrypt(''), extra,
+  };
+  await f.storage.saveCipher({ ...f.base, type: 5, login: null, sshKey, key: await wrapItemKey() });
+  const fetch = vaultFetch(f);
+  const get = async () => decryptSingleCipher(await (await fetch(`/api/ciphers/${id}`)).json() as any, enc, mac);
+  const before = await get();
+  assert.equal(before.sshKey?.decPrivateKey, '  private key\n');
+  assert.equal(await repairCipherKeyMismatches(fetch, session, [before]), 1);
+  const after = await get();
+  assert.equal(after.sshKey?.decPrivateKey, '  private key\n');
+  assert.equal(after.sshKey?.extra, extra);
+  assert.equal(await decryptStr(after.sshKey?.privateKey, itemEnc, itemMac), '  private key\n');
+  for (const field of [after.sshKey?.publicKey, after.sshKey?.keyFingerprint, after.sshKey?.fingerprint]) {
+    assert.ok(field);
+    assert.equal(await decryptStr(field, itemEnc, itemMac), '');
+  }
+  assert.equal(await repairCipherKeyMismatches(fetch, session, [after]), 0);
+  await updateCipher(fetch, session, after, { ...draftFromCipher(after), name: 'New title' });
+  const edited = await get();
+  assert.equal(edited.sshKey?.decPrivateKey, before.sshKey?.decPrivateKey);
+  assert.equal(edited.sshKey?.extra, extra);
+});
+
+test('repair and later title edits retain whitespace passwords and encrypted password history', async (ctx) => {
+  const f = await fixture(ctx);
+  const extra = await encrypt('opaque extension');
+  const passwordHistory = [{ password: await encrypt(' \t'), lastUsedDate: revision, extra }];
+  await f.storage.saveCipher({
+    ...f.base, key: await wrapItemKey(), login: { password: await encrypt('   ') }, passwordHistory,
+  });
+  const fetch = vaultFetch(f);
+  const get = async () => decryptSingleCipher(await (await fetch(`/api/ciphers/${id}`)).json() as any, enc, mac);
+  const before = await get();
+  assert.equal(await repairCipherKeyMismatches(fetch, session, [before]), 1);
+  const repaired = await get();
+  assert.equal(await decryptStr(repaired.login?.password, itemEnc, itemMac), '   ');
+  assert.equal(await decryptStr(repaired.passwordHistory?.[0].password, itemEnc, itemMac), ' \t');
+  assert.equal(repaired.passwordHistory?.[0].extra, extra);
+  const draft = draftFromCipher(repaired);
+  draft.name = 'Changed';
+  await updateCipher(fetch, session, repaired, draft);
+  const edited = await get();
+  assert.equal(edited.login?.decPassword, '   ');
+  assert.equal(edited.passwordHistory?.[0].decPassword, ' \t');
+  assert.equal(edited.passwordHistory?.[0].extra, extra);
+  assert.equal(edited.passwordHistory?.[0].lastUsedDate, revision);
+  await updateCipher(fetch, session, edited, { ...draftFromCipher(edited), loginPassword: '' });
+  const cleared = await get();
+  assert.equal(cleared.login?.password, null);
+  assert.deepEqual(cleared.passwordHistory?.map((entry) => entry.decPassword), ['   ', ' \t']);
+});
+
+test('repair verifies URL checksums over the exact original text without sending decoded fields', async (ctx) => {
+  const f = await fixture(ctx);
+  const exact = '  https://example.test/Aa?value=x  ';
+  const uri = await encrypt(exact);
+  const login = { ...f.base.login, uris: [{ uri, match: 3, extra: 'retained' }] };
+  await f.storage.saveCipher({ ...f.base, login });
+  const fetch = vaultFetch(f);
+  const checkedFetch = (path: string, init?: RequestInit) => {
+    assert.doesNotMatch(String(init?.body), /"dec[A-Z]|example\.test/);
+    return fetch(path, init);
+  };
+  const get = async () => decryptSingleCipher(await (await fetch('/api/ciphers/' + id)).json() as any, enc, mac);
+  const before = await get();
+  assert.equal(await repairCipherUriChecksums(checkedFetch, session, [before]), 1);
+  const after = await get();
+  const entry = after.login!.uris![0];
+  assert.equal(await decryptStr(entry.uriChecksum, enc, mac), await sha256Base64(exact));
+  assert.equal(entry.uri, uri);
+  assert.equal(entry.extra, 'retained');
+  assert.equal(await repairCipherUriChecksums(checkedFetch, session, [after]), 0);
+  // A legacy mixed-key item must be consistent after the very first repair.
+  const notes = await encryptBw(new TextEncoder().encode('Unchanged'), itemEnc, itemMac);
+  await f.storage.saveCipher({ ...f.base, login, notes, key: await wrapItemKey() });
+  assert.equal(await repairVaultCiphers(checkedFetch, session, [await get()]), 1);
+  const mixed = await get();
+  assert.equal(mixed.notes, notes);
+  assert.equal(mixed.login?.uris?.[0].decUri, exact);
+  assert.equal(await decryptStr(mixed.login?.uris?.[0].uriChecksum, itemEnc, itemMac), await sha256Base64(exact));
+  assert.equal(await repairVaultCiphers(checkedFetch, session, [mixed]), 0);
+});
+
+test('automatic repairs skip unresolved values, unauthenticated URLs and snapshots without a revision', async (ctx) => {
+  const f = await fixture(ctx);
+  const login = { ...f.base.login, uris: [{ uri: await encrypt('https://example.test') }] };
+  const before = await decryptSingleCipher(cipherToResponse({ ...f.base, login }) as any, enc, mac);
+  const wrong = await encryptBw(new TextEncoder().encode('untouched'), itemEnc, itemMac);
+  const stale = { ...before, login: { ...before.login, uris: [{ uri: wrong, decUri: 'stale' }] } };
+  const never = async () => { throw new Error('unsafe repair was attempted'); };
+  assert.equal(await repairCipherUriChecksums(never, session, [
+    { ...before, unresolved: true }, { ...before, revisionDate: undefined }, stale,
+  ]), 0);
+  assert.equal(await repairCipherKeyMismatches(never, session, [
+    { ...before, key: wrong }, { ...before, key: await wrapItemKey(), unresolved: true },
+    { ...before, key: await wrapItemKey(), login: { ...before.login, fido2Credentials: [await encryptedPasskey()] } },
+  ]), 0);
+});
+
+test('a conflict during automatic repair preserves the concurrent edit and permits other repairs', async (ctx) => {
+  const f = await fixture(ctx);
+  const secondId = crypto.randomUUID();
+  const first = { ...f.base, key: await wrapItemKey() };
+  const second = { ...first, id: secondId };
+  await f.storage.saveCipher(first);
+  await f.storage.saveCipher(second);
+  const pending = await Promise.all([first, second].map((c) => decryptSingleCipher(cipherToResponse(c) as any, enc, mac)));
+  const password = await encrypt('new password');
+  const updated = await f.route('/api/ciphers/' + id, 'PUT', { ...first, login: { password } });
+  assert.equal(updated.status, 200);
+  assert.equal(await repairCipherKeyMismatches(vaultFetch(f), session, pending), 1);
+  assert.equal((await f.storage.getCipher(id))?.login?.password, password);
+  assert.equal(await decryptStr((await f.storage.getCipher(secondId))?.login?.password, itemEnc, itemMac), 'Password');
+});
+
+test('the server refuses lossy repair requests from an older Web client', async (ctx) => {
+  const f = await fixture(ctx);
+  const key = await wrapItemKey();
+  const path = `/api/ciphers/${id}`;
+  const headers = { 'X-NodeWarden-Web': '1' };
+  const { name, notes } = f.base;
+  const body = { name, notes, key, preserveRevisionDate: true, lastKnownRevisionDate: revision };
+  const login = { password: await encrypt('   ') };
+  await f.storage.saveCipher({ ...f.base, key, login });
+  const response = await f.route(path, 'PUT', { ...body, login: { password: null } }, headers);
+  assert.equal(response.status, 400);
+  assert.equal((await f.storage.getCipher(id))?.login?.password, login.password);
+  const sshKey = { privateKey: await encrypt('secret'), publicKey: await encrypt(''), keyFingerprint: await encrypt('') };
+  await f.storage.saveCipher({ ...f.base, login: null, type: 5, key, sshKey });
+  const incomplete = { ...sshKey, publicKey: null, keyFingerprint: null };
+  assert.equal((await f.route(path, 'PUT', { ...body, type: 5, sshKey: incomplete }, headers)).status, 400);
+  assert.deepEqual((await f.storage.getCipher(id))?.sshKey, sshKey);
+});
+
+test('incomplete SSH data is rejected on create, edit and import without removing the saved key', async (ctx) => {
+  const f = await fixture(ctx);
+  const sshKey = { privateKey: await encrypt('secret'), publicKey: await encrypt(''), keyFingerprint: await encrypt('') };
+  await f.storage.saveCipher({ ...f.base, type: 5, login: null, sshKey });
+  const body = { type: 5, name: f.base.name, sshKey: { ...sshKey, keyFingerprint: null } };
+  assert.equal((await f.route('/api/ciphers', 'POST', body)).status, 400);
+  assert.equal((await f.route('/api/ciphers/' + id, 'PUT', body)).status, 400);
+  assert.equal((await f.route('/api/ciphers/import', 'POST', { ciphers: [body] })).status, 400);
+  assert.deepEqual((await f.storage.getCipher(id))?.sshKey, sshKey);
+  assert.equal((await f.storage.getAllCiphers(owner)).length, 1);
+});
+
+test('a damaged item key prevents an edit even when legacy values still decrypt with the user key', async (ctx) => {
+  const f = await fixture(ctx);
+  const damaged = { ...f.base, key: await encrypt('too short') };
+  const cipher = await decryptSingleCipher(cipherToResponse(damaged) as any, enc, mac);
+  assert.equal(cipher.login?.decPassword, 'Password');
+  let requested = false;
+  const fetch = async () => { requested = true; return Response.json({}); };
+  await assert.rejects(updateCipher(fetch, session, cipher, draftFromCipher(cipher)));
+  assert.equal(requested, false);
 });

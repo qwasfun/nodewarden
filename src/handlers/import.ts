@@ -261,7 +261,7 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
       })) || null,
       passwordHistory: passwordHistory ?? null,
       reprompt: c.reprompt ?? 0,
-      sshKey: normalizeCipherSshKeyForCompatibility(sshKey ?? null),
+      sshKey: normalizeCipherSshKeyForCompatibility(sshKey) ?? sshKey ?? null,
       bankAccount: bankAccount ?? null,
       driversLicense: driversLicense ?? null,
       passport: passport ?? null,
