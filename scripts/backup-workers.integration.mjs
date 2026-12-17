@@ -1,38 +1,14 @@
 // Exercise workerd's SQL limits and blob streams locally, without remote bindings.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
-import { getPlatformProxy } from 'wrangler';
+import { createOfflineWorker } from './test-workers.mjs';
 import { buildBackupArchive } from '../src/services/backup-archive.ts';
 import { importBackupArchiveBytes, importRemoteBackupArchiveBytes } from '../src/services/backup-import.ts';
-import { StorageService } from '../src/services/storage.ts';
-import { ensureStorageSchema } from '../src/services/storage-schema.ts';
 
 test('local Workers runtime enforces restore guards and preserves immutable R2 and KV files', async (ctx) => {
-  const dir = mkdtempSync(join(tmpdir(), 'nodewarden-restore-'));
-  const configPath = join(dir, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({
-    name: 'nodewarden-restore-test',
-    compatibility_date: '2024-01-01',
-    d1_databases: [{ binding: 'DB', database_name: 'offline' }],
-    r2_buckets: [{ binding: 'ATTACHMENTS', bucket_name: 'offline' }],
-    kv_namespaces: [{ binding: 'ATTACHMENTS_KV', id: 'offline' }],
-  }));
-  ctx.after(() => rmSync(dir, { recursive: true, force: true }));
-  const proxy = await getPlatformProxy({ configPath, persist: false, remoteBindings: false, envFiles: [] });
-  ctx.after(() => proxy.dispose());
-  const { DB, ATTACHMENTS, ATTACHMENTS_KV } = proxy.env;
-  const storage = new StorageService(DB);
-  await ensureStorageSchema(DB);
-  const revision = '2026-01-01T00:00:00.001Z';
-  const owner = '00000000-0000-4000-8000-000000000001';
+  const { DB, ATTACHMENTS, ATTACHMENTS_KV, storage, owner, revision } = await createOfflineWorker(ctx);
   const id = '00000000-0000-4000-8000-000000000002';
   const fileId = '00000000-0000-4000-8000-000000000003';
-  await DB.prepare(`INSERT INTO users(id,email,master_password_hash,key,kdf_type,kdf_iterations,
-    security_stamp,role,created_at,updated_at) VALUES (?, 'test@example.test',
-    'fixture', 'fixture', 0, 600000, 'fixture', 'admin', ?, ?)`).bind(owner, revision, revision).run();
   const base = {
     id, userId: owner, type: 1, name: 'backup', notes: null, folderId: null,
     favorite: false, login: { password: 'initial' }, createdAt: revision, updatedAt: revision, deletedAt: null,

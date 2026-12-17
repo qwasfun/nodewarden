@@ -55,7 +55,7 @@ async function fixture(ctx: TestContext) {
     assert.equal(res.status, 200);
     return (await res.json() as { id: string }).id;
   }
-  return { fetch, create, storage, key: crypto.randomUUID() };
+  return { fetch, create, storage, sqlite, key: crypto.randomUUID() };
 }
 
 test('concurrent revision changes stay distinct even when the server clock moves backwards', async (ctx) => {
@@ -301,4 +301,57 @@ test('a manual refresh does not join an older background request or roll back to
   resume.resolve();
   assert.deepEqual(await pending, manual);
   assert.deepEqual(await getCachedVaultCoreSnapshot(f.key), manual);
+});
+
+test('an invalid import retried twice leaves neither new folders nor partially imported items', async (ctx) => {
+  const f = await fixture(ctx);
+  const previous = await f.storage.getRevisionDate(owner);
+  const name = await encrypt('Sample');
+  const body = {
+    folders: [{ name: await encrypt('Imported folder') }], folderRelationships: [{ key: 0, value: 0 }],
+    ciphers: [{ type: 1, name }, { type: 1, name, login: { password: 'invalid' } }],
+  };
+  for (let i = 0; i < 2; i++) {
+    const result = await f.fetch('/api/ciphers/import', { method: 'POST', body: JSON.stringify(body) });
+    assert.equal(result.status, 400);
+  }
+  assert.equal((await f.storage.getAllFolders(owner)).length, 0);
+  assert.equal((await f.storage.getAllCiphers(owner)).length, 0);
+  assert.equal(await f.storage.getRevisionDate(owner), previous);
+});
+
+test('a failure in the last import chunk rolls back all items and folders before a retry', async (ctx) => {
+  const f = await fixture(ctx);
+  const previous = await f.storage.getRevisionDate(owner);
+  const name = await encrypt('Imported');
+  const request = () => f.fetch('/api/ciphers/import?returnCipherMap=1', {
+    method: 'POST', body: JSON.stringify({
+      folders: [{ name }],
+      ciphers: Array.from({ length: 201 }, (_, index) => ({
+        type: 1, name, id: String(index), favorite: index === 200, login: { password: name },
+      })),
+      folderRelationships: [{ key: 200, value: 0 }],
+    }),
+  });
+  f.sqlite.exec(`CREATE TRIGGER import_interrupted BEFORE INSERT ON ciphers WHEN NEW.favorite = 1
+    BEGIN SELECT RAISE(ABORT, 'import interrupted'); END`);
+  await assert.rejects(request(), /import interrupted/);
+  assert.equal((await f.storage.getAllFolders(owner)).length, 0);
+  assert.equal((await f.storage.getAllCiphers(owner)).length, 0);
+  assert.equal(await f.storage.getRevisionDate(owner), previous);
+  f.sqlite.exec('DROP TRIGGER import_interrupted');
+  const response = await request();
+  assert.equal(response.status, 200);
+  const { cipherMap } = await response.json() as { cipherMap: { id: string; sourceId: string }[] };
+  assert.equal(cipherMap.length, 201);
+  assert.equal(cipherMap[200].sourceId, '200');
+  const folders = await f.storage.getAllFolders(owner);
+  const items = await f.storage.getAllCiphers(owner);
+  assert.equal(folders.length, 1);
+  assert.equal(items.length, 201);
+  const last = items.find((cipher) => cipher.id === cipherMap[200].id)!;
+  assert.equal(last.favorite, true);
+  assert.equal(last.folderId, folders[0].id);
+  assert.equal(last.login?.password, name);
+  assert.ok(await f.storage.getRevisionDate(owner) > previous);
 });

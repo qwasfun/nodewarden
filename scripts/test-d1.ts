@@ -19,12 +19,12 @@ export function createTestDatabase(ctx: TestContext, beforeBatch?: (statements: 
         async all() { return { success: true, results: sqlite.prepare(sql).all(...args) }; },
       };
     },
-    async batch(statements: { sql: string; run(): Promise<unknown> }[]) {
+    async batch(statements: { sql: string; all(): Promise<unknown> }[]) {
       await beforeBatch?.(statements.map(({ sql }) => sql));
       sqlite.exec('BEGIN');
       try {
         const results = [];
-        for (const statement of statements) results.push(await statement.run());
+        for (const statement of statements) results.push(await statement.all());
         sqlite.exec('COMMIT');
         return results;
       } catch (error) {

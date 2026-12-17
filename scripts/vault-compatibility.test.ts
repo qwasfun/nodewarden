@@ -38,6 +38,7 @@ async function fixture(ctx: TestContext) {
     CREATE TABLE folders(id TEXT PRIMARY KEY, user_id TEXT, name TEXT,
       created_at TEXT, updated_at TEXT);
     CREATE TABLE devices(user_id TEXT, push_token TEXT);
+    CREATE TABLE user_revisions(user_id TEXT PRIMARY KEY, revision_date TEXT);
   `);
   // Interleave a second request at the database boundary, just before a cipher write.
   let competingWrite: (() => Promise<void>) | undefined;
@@ -48,7 +49,7 @@ async function fixture(ctx: TestContext) {
     await compete();
   }
   const db: any = {
-    batch: (statements: { run(): Promise<unknown> }[]) => Promise.all(statements.map((statement) => statement.run())),
+    batch: (statements: { all(): Promise<unknown> }[]) => Promise.all(statements.map((statement) => statement.all())),
     prepare(sql: string) {
       let values: any[] = [];
       const statement = {

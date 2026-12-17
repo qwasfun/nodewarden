@@ -21,6 +21,7 @@
     "test:backup-restore": "node --import tsx --import ./scripts/offline-workers-loader.mjs --test scripts/backup-restore.test.ts",
     "test:backup-workers": "node --import tsx --import ./scripts/offline-workers-loader.mjs --test scripts/backup-workers.integration.mjs",
     "test:config-compatibility": "tsx --test scripts/config-compatibility.test.ts",
+    "test:vault-workers": "node --import tsx --import ./scripts/offline-workers-loader.mjs --test scripts/vault-workers.integration.mjs",
     "test:vault-sync": "tsx --tsconfig webapp/tsconfig.json --import ./scripts/offline-workers-loader.mjs --test scripts/vault-sync.test.ts",
     "test:vault-compatibility": "tsx --tsconfig webapp/tsconfig.json --import ./scripts/offline-workers-loader.mjs --test scripts/vault-compatibility.test.ts",
     "test:two-factor-recovery": "tsx --import ./scripts/offline-workers-loader.mjs --test scripts/two-factor-recovery.test.ts",
