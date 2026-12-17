@@ -21,7 +21,6 @@ import {
   saveProfileSnapshot,
   revokeCurrentSession,
   getTwoFactorProviderStatus,
-  getVaultRevisionDate,
   saveSession,
   stripProfileSecrets,
 } from '@/lib/api/auth';
@@ -35,7 +34,7 @@ import { clearAuditLogs, getAuditLogSettings, listAdminInvites, listAdminUsers, 
 import { getDomainRules, saveDomainRules } from '@/lib/api/domains';
 import { getSendById, getSends } from '@/lib/api/send';
 import { getCipherById, getFolderById, repairVaultCiphers } from '@/lib/api/vault';
-import { getCachedVaultCoreSnapshot, invalidateVaultCoreSyncSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '@/lib/api/vault-sync';
+import { getCachedVaultCoreSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '@/lib/api/vault-sync';
 import { silentlyRepairBackupSettingsIfNeeded } from '@/lib/backup-settings-repair';
 import {
   parseSignalRTextFrames,
@@ -1122,11 +1121,17 @@ export default function App() {
     staleTime: 30_000,
   });
   const encryptedSends = sendsQuery.data || encryptedSendsFromSync;
-  async function refetchSendsFromVaultCore() {
-    const result = await refetchVaultCoreData() as { data?: VaultCoreSnapshot };
-    const sends = Array.isArray(result.data?.sends) ? result.data.sends : [];
-    queryClient.setQueryData(sendsQueryKey, sends);
-    return { data: sends };
+  async function syncVaultFromServer(): Promise<void> {
+    if (!session?.accessToken || !vaultCacheKey) throw new Error(t('txt_offline_vault_readonly'));
+    const queryKey = ['vault-core', vaultCacheKey];
+    await queryClient.cancelQueries({ queryKey }, { revert: false, silent: true });
+    await queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => loadVaultCoreSyncSnapshot(authedFetch, vaultCacheKey, { force: true }),
+      networkMode: 'always',
+      retry: false,
+      staleTime: 0,
+    });
   }
   useEffect(() => {
     if (!Array.isArray(encryptedSendsFromSync)) return;
@@ -1367,8 +1372,8 @@ export default function App() {
           void repairVaultCiphers(authedFetch, session, result.ciphers)
             .then(async (repaired) => {
               if (!repaired || !active) return;
-              await invalidateVaultCoreSyncSnapshot(vaultCacheKey);
-              void refetchVaultCoreData();
+              // Retain the last offline snapshot until the server confirms the new one.
+              await syncVaultFromServer();
             })
             .catch(() => {
               // Best-effort compatibility repair must not interrupt normal vault loading.
@@ -1481,15 +1486,7 @@ export default function App() {
     return items.filter((item) => String(item.id || '').trim() !== normalizedId);
   }
 
-  function revisionStampFromIso(value: unknown): number | null {
-    const stamp = new Date(String(value || '').trim()).getTime();
-    return Number.isFinite(stamp) && stamp > 0 ? stamp : null;
-  }
-
-  function patchVaultCoreSnapshot(
-    updater: (snapshot: VaultCoreSnapshot) => VaultCoreSnapshot,
-    options?: { revisionStamp?: number | null }
-  ): void {
+  function patchVaultCoreSnapshot(updater: (snapshot: VaultCoreSnapshot) => VaultCoreSnapshot): void {
     if (!vaultCacheKey) return;
     let nextSnapshot: VaultCoreSnapshot | null = null;
     queryClient.setQueryData(['vault-core', vaultCacheKey], (previous?: VaultCoreSnapshot) => {
@@ -1499,48 +1496,35 @@ export default function App() {
     });
     if (nextSnapshot) {
       setCachedVaultCore(nextSnapshot);
-      void saveVaultCoreSyncSnapshot(vaultCacheKey, nextSnapshot, options?.revisionStamp ?? null);
+      void saveVaultCoreSyncSnapshot(vaultCacheKey, nextSnapshot);
     }
   }
 
-  async function refreshVaultCoreRevisionStamp(): Promise<void> {
-    if (!vaultCacheKey || !session?.accessToken) return;
-    try {
-      const revisionStamp = await getVaultRevisionDate(authedFetch);
-      const currentSnapshot = normalizeVaultCoreSnapshot(
-        queryClient.getQueryData<VaultCoreSnapshot>(['vault-core', vaultCacheKey]) || cachedVaultCore
-      );
-      await saveVaultCoreSyncSnapshot(vaultCacheKey, currentSnapshot, revisionStamp);
-    } catch {
-      // A stale revision stamp only affects the next cache validation; the local resource patch remains valid.
-    }
-  }
-
-  function upsertEncryptedCipher(cipher: Cipher, revisionStamp?: number | null): void {
+  function upsertEncryptedCipher(cipher: Cipher): void {
     patchVaultCoreSnapshot((snapshot) => ({
       ...snapshot,
       ciphers: upsertById(snapshot.ciphers, cipher),
-    }), { revisionStamp: revisionStamp ?? revisionStampFromIso(cipher.revisionDate) });
+    }));
   }
 
-  function deleteCipherLocally(cipherId: string, revisionStamp?: number | null): void {
+  function deleteCipherLocally(cipherId: string): void {
     const id = String(cipherId || '').trim();
     if (!id) return;
     patchVaultCoreSnapshot((snapshot) => ({
       ...snapshot,
       ciphers: removeById(snapshot.ciphers, id),
-    }), { revisionStamp });
+    }));
     setDecryptedCiphers((current) => removeById(current, id));
   }
 
-  function upsertEncryptedFolder(folder: VaultFolder, revisionStamp?: number | null): void {
+  function upsertEncryptedFolder(folder: VaultFolder): void {
     patchVaultCoreSnapshot((snapshot) => ({
       ...snapshot,
       folders: upsertById(snapshot.folders, folder),
-    }), { revisionStamp: revisionStamp ?? revisionStampFromIso(folder.revisionDate) });
+    }));
   }
 
-  function deleteFolderLocally(folderId: string, revisionStamp?: number | null): void {
+  function deleteFolderLocally(folderId: string): void {
     const id = String(folderId || '').trim();
     if (!id) return;
     patchVaultCoreSnapshot((snapshot) => ({
@@ -1549,38 +1533,38 @@ export default function App() {
       ciphers: snapshot.ciphers.map((cipher) => (
         String(cipher.folderId || '').trim() === id ? { ...cipher, folderId: null } : cipher
       )),
-    }), { revisionStamp });
+    }));
     setDecryptedFolders((current) => removeById(current, id));
     setDecryptedCiphers((current) => current.map((cipher) => (
       String(cipher.folderId || '').trim() === id ? { ...cipher, folderId: null } : cipher
     )));
   }
 
-  function upsertEncryptedSend(send: Send, revisionStamp?: number | null): void {
+  function upsertEncryptedSend(send: Send): void {
     patchVaultCoreSnapshot((snapshot) => ({
       ...snapshot,
       sends: upsertById(snapshot.sends, send),
-    }), { revisionStamp: revisionStamp ?? revisionStampFromIso(send.revisionDate) });
+    }));
     queryClient.setQueryData(sendsQueryKey, (previous?: Send[]) => upsertById(Array.isArray(previous) ? previous : [], send));
   }
 
-  function deleteSendLocally(sendId: string, revisionStamp?: number | null): void {
+  function deleteSendLocally(sendId: string): void {
     const id = String(sendId || '').trim();
     if (!id) return;
     patchVaultCoreSnapshot((snapshot) => ({
       ...snapshot,
       sends: removeById(snapshot.sends, id),
-    }), { revisionStamp });
+    }));
     queryClient.setQueryData(sendsQueryKey, (previous?: Send[]) => removeById(Array.isArray(previous) ? previous : [], id));
     setDecryptedSends((current) => removeById(current, id));
   }
 
-  async function upsertCipherFromNotification(cipherId: string, revisionStamp?: number | null): Promise<void> {
+  async function upsertCipherFromNotification(cipherId: string): Promise<void> {
     const id = String(cipherId || '').trim();
     if (!id || !session?.symEncKey || !session?.symMacKey) return;
     try {
       const encrypted = await getCipherById(authedFetch, id);
-      upsertEncryptedCipher(encrypted, revisionStamp);
+      upsertEncryptedCipher(encrypted);
       const result = await decryptVaultCore({
         folders: [],
         ciphers: [encrypted],
@@ -1598,12 +1582,12 @@ export default function App() {
     }
   }
 
-  async function upsertFolderFromNotification(folderId: string, revisionStamp?: number | null): Promise<void> {
+  async function upsertFolderFromNotification(folderId: string): Promise<void> {
     const id = String(folderId || '').trim();
     if (!id || !session?.symEncKey || !session?.symMacKey) return;
     try {
       const encrypted = await getFolderById(authedFetch, id);
-      upsertEncryptedFolder(encrypted, revisionStamp);
+      upsertEncryptedFolder(encrypted);
       const result = await decryptVaultCore({
         folders: [encrypted],
         ciphers: [],
@@ -1621,12 +1605,12 @@ export default function App() {
     }
   }
 
-  async function upsertSendFromNotification(sendId: string, revisionStamp?: number | null): Promise<void> {
+  async function upsertSendFromNotification(sendId: string): Promise<void> {
     const id = String(sendId || '').trim();
     if (!id || !session?.symEncKey || !session?.symMacKey) return;
     try {
       const encrypted = await getSendById(authedFetch, id);
-      upsertEncryptedSend(encrypted, revisionStamp);
+      upsertEncryptedSend(encrypted);
       const sends = await decryptSends({
         sends: [encrypted],
         symEncKeyB64: session.symEncKey,
@@ -1703,6 +1687,7 @@ export default function App() {
       };
 
       socket.addEventListener('open', () => {
+        if (reconnectAttempts > 0) void silentRefreshVaultRef.current();
         reconnectAttempts = 0;
         void refreshAuthorizedDevicesRef.current();
         try {
@@ -1734,12 +1719,6 @@ export default function App() {
           const payload = message?.Payload;
           const payloadRecord = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
           const resourceId = String(payloadRecord?.Id || payloadRecord?.id || '').trim();
-          const revisionStamp = revisionStampFromIso(
-            payloadRecord?.RevisionDate
-            || payloadRecord?.revisionDate
-            || message?.Date
-            || message?.date
-          );
           if (updateType === SIGNALR_UPDATE_TYPE_LOG_OUT) {
             logoutNow();
             return;
@@ -1768,27 +1747,27 @@ export default function App() {
             continue;
           }
           if ((updateType === SIGNALR_UPDATE_TYPE_SYNC_CIPHER_CREATE || updateType === SIGNALR_UPDATE_TYPE_SYNC_CIPHER_UPDATE) && resourceId) {
-            void upsertCipherFromNotification(resourceId, revisionStamp);
+            void upsertCipherFromNotification(resourceId);
             continue;
           }
           if (updateType === SIGNALR_UPDATE_TYPE_SYNC_CIPHER_DELETE && resourceId) {
-            deleteCipherLocally(resourceId, revisionStamp);
+            deleteCipherLocally(resourceId);
             continue;
           }
           if ((updateType === SIGNALR_UPDATE_TYPE_SYNC_FOLDER_CREATE || updateType === SIGNALR_UPDATE_TYPE_SYNC_FOLDER_UPDATE) && resourceId) {
-            void upsertFolderFromNotification(resourceId, revisionStamp);
+            void upsertFolderFromNotification(resourceId);
             continue;
           }
           if (updateType === SIGNALR_UPDATE_TYPE_SYNC_FOLDER_DELETE && resourceId) {
-            deleteFolderLocally(resourceId, revisionStamp);
+            deleteFolderLocally(resourceId);
             continue;
           }
           if ((updateType === SIGNALR_UPDATE_TYPE_SYNC_SEND_CREATE || updateType === SIGNALR_UPDATE_TYPE_SYNC_SEND_UPDATE) && resourceId) {
-            void upsertSendFromNotification(resourceId, revisionStamp);
+            void upsertSendFromNotification(resourceId);
             continue;
           }
           if (updateType === SIGNALR_UPDATE_TYPE_SYNC_SEND_DELETE && resourceId) {
-            deleteSendLocally(resourceId, revisionStamp);
+            deleteSendLocally(resourceId);
             continue;
           }
         }
@@ -1847,7 +1826,7 @@ export default function App() {
       const result = await refetchVaultCoreData() as { data?: VaultCoreSnapshot };
       return { data: result.data?.folders };
     },
-    refetchSends: refetchSendsFromVaultCore,
+    syncVaultFromServer,
     onNotify: pushToast,
     patchEncryptedCiphers: (updater) => {
       patchVaultCoreSnapshot((snapshot) => ({
@@ -1875,7 +1854,6 @@ export default function App() {
     patchDecryptedCiphers: setDecryptedCiphers,
     patchDecryptedFolders: setDecryptedFolders,
     patchDecryptedSends: setDecryptedSends,
-    refreshVaultRevisionStamp: refreshVaultCoreRevisionStamp,
   });
   const accountSecurityActions = useAccountSecurityActions({
     authedFetch,

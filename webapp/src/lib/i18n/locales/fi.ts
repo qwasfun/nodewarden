@@ -1104,6 +1104,8 @@ const fi: Record<string, string> = {
   "txt_uri_match_starts_with": "Alkaa merkeillä",
   "txt_uri_match_regular_expression": "Säännöllinen lauseke (Regex)",
   "txt_users": "Käyttäjät",
+  "txt_vault_sync_failed": "Holvin synkronointi epäonnistui. Tarkista verkkoyhteys ja yritä uudelleen.",
+  "txt_changes_saved_sync_failed": "Muutokset tallennettiin, mutta holvin synkronointi epäonnistui. Yritä synkronointia uudelleen.",
   "txt_vault_synced": "Holvi synkronoitu",
   "txt_verification_code": "Vahvistuskoodi",
   "txt_verify": "Vahvista",

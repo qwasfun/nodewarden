@@ -5,13 +5,19 @@ import { handleAuthenticatedRoute } from '../src/router-authenticated';
 import { StorageService } from '../src/services/storage';
 import { ensureStorageSchema } from '../src/services/storage-schema';
 import { createTestDatabase } from './test-d1';
-import { encryptBw } from '../webapp/src/lib/crypto';
+import { bytesToBase64, encryptBw } from '../webapp/src/lib/crypto';
+import { h, render } from 'preact';
+import useVaultSendActions from '../webapp/src/hooks/useVaultSendActions';
+import { decryptSingleCipher } from '../webapp/src/lib/decrypt-cipher';
+import { draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
+import { getCachedVaultCoreSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '../webapp/src/lib/api/vault-sync';
 
 const owner = '00000000-0000-4000-8000-000000000001';
 const revision = '2026-10-04T00:00:00.999Z';
 const enc = new Uint8Array(32).fill(1);
 const mac = new Uint8Array(32).fill(2);
 const encrypt = (value: string) => encryptBw(new TextEncoder().encode(value), enc, mac);
+const session = { email: 'test@example.test', symEncKey: bytesToBase64(enc), symMacKey: bytesToBase64(mac), accessToken: 'fixture' };
 
 async function fixture(ctx: TestContext) {
   const { sqlite, DB } = createTestDatabase(ctx);
@@ -76,4 +82,223 @@ test('no-cache rebuilds a stale Worker response and returns the revision used fo
   assert.equal(await count(await get()), 1);
   assert.equal(await count(await get({ headers: { 'Cache-Control': 'no-cache' } })), 2);
   assert.equal(await count(await get()), 2);
+});
+
+test('same-millisecond writes across a second boundary invalidate both sync caches', async (ctx) => {
+  const f = await fixture(ctx);
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.parse(revision) });
+  const one = await f.create('One');
+  const firstRevision = await f.storage.getRevisionDate(owner);
+  assert.deepEqual((await loadVaultCoreSyncSnapshot(f.fetch, f.key)).ciphers.map((item) => item.id), [one]);
+  const two = await f.create('Two');
+  const secondRevision = await f.storage.getRevisionDate(owner);
+  const refreshed = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  assert.deepEqual(new Set(refreshed.ciphers.map(({ id }) => id)), new Set([one, two]));
+  assert.equal(Date.parse(secondRevision), Date.parse(firstRevision) + 1);
+});
+
+test('manual sync bypasses matching browser and Worker caches and never reports offline data as fresh', async (ctx) => {
+  const f = await fixture(ctx);
+  const one = await f.create('One');
+  const initial = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  assert.equal(initial.ciphers.length, 1);
+  // Emulate a stale cached response left by an older server reusing an account revision.
+  const old = (await f.storage.getCipher(one))!;
+  const secondId = crypto.randomUUID();
+  await f.storage.saveCipher({ ...old, name: await encrypt('Two'), id: secondId });
+  const refreshed = await loadVaultCoreSyncSnapshot(f.fetch, f.key, { force: true });
+  assert.equal(refreshed.ciphers.length, 2);
+  const offline = async () => { throw new Error('offline'); };
+  await assert.rejects(loadVaultCoreSyncSnapshot(offline, f.key, { force: true }), /offline/);
+  const cached = await loadVaultCoreSyncSnapshot(offline, f.key);
+  assert.deepEqual(cached, refreshed);
+});
+
+async function webVault(ctx: TestContext) {
+  const f = await fixture(ctx);
+  const id = await f.create('Initial');
+  const folderId = crypto.randomUUID();
+  await f.storage.saveFolder({ id: folderId, userId: owner, name: await encrypt('Folder'), createdAt: revision, updatedAt: revision });
+  let offline = false;
+  const fetch = async (path: string, init?: RequestInit) => {
+    if (offline && path === '/api/sync') throw new Error('offline');
+    return f.fetch(path, init);
+  };
+  let snapshot = await loadVaultCoreSyncSnapshot(fetch, f.key);
+  const notices: string[] = [];
+  const refetch = async () => {
+    snapshot = await loadVaultCoreSyncSnapshot(fetch, f.key);
+    return { data: snapshot };
+  };
+  let actions!: ReturnType<typeof useVaultSendActions>;
+  function Probe() {
+    actions = useVaultSendActions({
+      authedFetch: fetch, importAuthedFetch: fetch, session, profile: null, defaultKdfIterations: 600000,
+      encryptedCiphers: snapshot.ciphers, encryptedFolders: snapshot.folders,
+      refetchCiphers: refetch, refetchFolders: refetch,
+      syncVaultFromServer: async () => { snapshot = await loadVaultCoreSyncSnapshot(fetch, f.key, { force: true }); },
+      onNotify: (type: string) => { notices.push(type); },
+      patchEncryptedCiphers: (update) => {
+        snapshot = { ...snapshot, ciphers: update(snapshot.ciphers) };
+        void saveVaultCoreSyncSnapshot(f.key, snapshot);
+      },
+      patchDecryptedCiphers: () => {},
+      patchEncryptedFolders: () => {},
+      patchEncryptedSends: () => {},
+      patchDecryptedFolders: () => {},
+      patchDecryptedSends: () => {},
+    });
+    return null;
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {} });
+  const host = { nodeType: 1, childNodes: [] } as unknown as Element;
+  render(h(Probe, {}), host);
+  ctx.after(() => {
+    render(null, host);
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  return { ...f, actions, notices, id, folderId, snapshot: () => snapshot, setOffline(value: boolean) { offline = value; } };
+}
+
+test('bulk move reconciles the new item revision and missed remote items before the next edit', async (ctx) => {
+  const f = await webVault(ctx);
+  const otherId = await f.create('From another device');
+  await f.actions.bulkMoveVaultItems([f.id], f.folderId);
+  const server = await f.storage.getCipher(f.id);
+  const item = f.snapshot().ciphers.find((cipher) => cipher.id === f.id)!;
+  assert.equal(item.folderId, f.folderId);
+  assert.equal(item.revisionDate, server?.updatedAt);
+  assert.ok(f.snapshot().ciphers.some((cipher) => cipher.id === otherId));
+  const decrypted = await decryptSingleCipher(item, enc, mac);
+  await f.actions.updateVaultItem(decrypted, { ...draftFromCipher(decrypted), name: 'Renamed' });
+  assert.deepEqual(f.notices, ['success', 'success']);
+});
+
+test('manual refresh reports an error offline and succeeds on retry', async (ctx) => {
+  const f = await webVault(ctx);
+  const remote = await f.create('Remote');
+  f.setOffline(true);
+  await assert.rejects(f.actions.refreshVault());
+  assert.deepEqual(f.notices, ['error']);
+  assert.equal(f.snapshot().ciphers[0].id, f.id);
+  f.setOffline(false);
+  await f.actions.refreshVault();
+  assert.deepEqual(f.notices, ['error', 'success']);
+  assert.ok(f.snapshot().ciphers.some(({ id }) => id === remote));
+});
+
+test('a committed move with a failed refresh remains visible and warns until the next sync', async (ctx) => {
+  const f = await webVault(ctx);
+  f.setOffline(true);
+  await f.actions.bulkMoveVaultItems([f.id], f.folderId);
+  assert.deepEqual(f.notices, ['warning']);
+  assert.equal(f.snapshot().ciphers[0].folderId, f.folderId);
+  assert.equal((await f.storage.getCipher(f.id))?.folderId, f.folderId);
+  f.setOffline(false);
+  await f.actions.refreshVault();
+  assert.equal(f.snapshot().ciphers[0].revisionDate, (await f.storage.getCipher(f.id))?.updatedAt);
+});
+
+test('a local patch cannot validate a partial snapshot or be rolled back by a delayed earlier sync', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.create('First');
+  const snapshot = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  const remote = await f.create('Remote');
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const delayed = loadVaultCoreSyncSnapshot(async (path, init) => {
+    const result = await f.fetch(path, init);
+    if (path === '/api/sync') {
+      started.resolve();
+      await resume.promise;
+    }
+    return result;
+  }, f.key);
+  await started.promise;
+  const updated = { ...snapshot, ciphers: [{ ...snapshot.ciphers[0], favorite: true }] };
+  await saveVaultCoreSyncSnapshot(f.key, updated);
+  resume.resolve();
+  assert.deepEqual(await delayed, updated);
+  const latest = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  assert.ok(latest.ciphers.some((cipher) => cipher.id === remote));
+});
+
+test('an incomplete sync response never replaces the cached vault or counts as success', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.create('Existing');
+  const initial = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  const incomplete = async () => Response.json({ ciphers: [] });
+  await assert.rejects(loadVaultCoreSyncSnapshot(incomplete, f.key, { force: true }), /invalid/i);
+  assert.deepEqual(await loadVaultCoreSyncSnapshot(incomplete, f.key), initial);
+});
+
+test('a rejected archive never records optimistic status or a made-up revision in the offline cache', async (ctx) => {
+  const f = await webVault(ctx);
+  const before = f.snapshot();
+  const item = await decryptSingleCipher(before.ciphers[0], enc, mac);
+  // An intervening trash operation on another device causes the server to refuse archive.
+  await f.fetch(`/api/ciphers/${f.id}/delete`, { method: 'PUT' });
+  await assert.rejects(f.actions.archiveVaultItem(item));
+  const cached = await loadVaultCoreSyncSnapshot(async () => { throw new Error('offline'); }, f.key);
+  assert.equal(cached.ciphers[0].archivedDate, null);
+  assert.equal(cached.ciphers[0].revisionDate, before.ciphers[0].revisionDate);
+});
+
+test('an old IndexedDB snapshot remains available offline but cannot validate a partial vault after upgrade', async (ctx) => {
+  const f = await fixture(ctx);
+  const id = await f.create('Missed while offline');
+  let record = {
+    cacheKey: f.key, savedAt: Date.now(), revisionStamp: Date.parse(await f.storage.getRevisionDate(owner)),
+    snapshot: { ciphers: [], folders: [], sends: [] },
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  const request = (result: unknown) => {
+    const pending = { result, onsuccess: () => {} };
+    queueMicrotask(() => pending.onsuccess());
+    return pending;
+  };
+  const store = {
+    get: () => request(record),
+    put: (next: typeof record) => { record = next; return request(f.key); },
+  };
+  const db = { transaction: () => ({ objectStore: () => store }) };
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: { open: () => request(db) } });
+  ctx.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'indexedDB', previous);
+    else Reflect.deleteProperty(globalThis, 'indexedDB');
+  });
+  assert.deepEqual(await getCachedVaultCoreSnapshot(f.key), record.snapshot);
+  const fresh = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  assert.deepEqual(fresh.ciphers.map((cipher) => cipher.id), [id]);
+  assert.deepEqual(record.snapshot, fresh);
+  const paths: string[] = [];
+  await loadVaultCoreSyncSnapshot(async (path, init) => {
+    paths.push(path);
+    return f.fetch(path, init);
+  }, f.key);
+  assert.deepEqual(paths, ['/api/accounts/revision-date']);
+});
+
+test('a manual refresh does not join an older background request or roll back to its response', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.create('Initial');
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const pending = loadVaultCoreSyncSnapshot(async (path, init) => {
+    const res = await f.fetch(path, init);
+    if (path === '/api/sync') {
+      started.resolve();
+      await resume.promise;
+    }
+    return res;
+  }, f.key);
+  await started.promise;
+  await f.create('Later');
+  const manual = await loadVaultCoreSyncSnapshot(f.fetch, f.key, { force: true });
+  assert.equal(manual.ciphers.length, 2);
+  resume.resolve();
+  assert.deepEqual(await pending, manual);
+  assert.deepEqual(await getCachedVaultCoreSnapshot(f.key), manual);
 });

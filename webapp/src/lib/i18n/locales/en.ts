@@ -1157,6 +1157,8 @@ const en: Record<string, string> = {
   "txt_uri_match_starts_with": "Starts With",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Users",
+  "txt_vault_sync_failed": "Vault sync failed. Check your connection and try again.",
+  "txt_changes_saved_sync_failed": "Changes saved, but the vault could not sync. Try syncing again.",
   "txt_vault_synced": "Vault synced",
   "txt_verification_code": "Verification Code",
   "txt_verify": "Verify",

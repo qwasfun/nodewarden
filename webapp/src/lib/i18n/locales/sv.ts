@@ -1104,6 +1104,8 @@ const sv: Record<string, string> = {
   "txt_uri_match_starts_with": "Börjar med",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Användare",
+  "txt_vault_sync_failed": "Det gick inte att synkronisera valvet. Kontrollera anslutningen och försök igen.",
+  "txt_changes_saved_sync_failed": "Ändringarna har sparats, men valvet kunde inte synkroniseras. Försök synkronisera igen.",
   "txt_vault_synced": "Valvet synkroniserat",
   "txt_verification_code": "Verifieringskod",
   "txt_verify": "Verifiera",

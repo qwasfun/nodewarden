@@ -1104,6 +1104,8 @@ const ru: Record<string, string> = {
   "txt_uri_match_starts_with": "Начинается с",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Пользователи",
+  "txt_vault_sync_failed": "Не удалось синхронизировать хранилище. Проверьте подключение и повторите попытку.",
+  "txt_changes_saved_sync_failed": "Изменения сохранены, но синхронизировать хранилище не удалось. Повторите синхронизацию.",
   "txt_vault_synced": "Сейф синхронизирован",
   "txt_verification_code": "Код подтверждения",
   "txt_verify": "Проверить",

@@ -209,6 +209,17 @@ export default function SendsPage(props: SendsPageProps) {
     }
   }
 
+  async function refreshSends(): Promise<void> {
+    setBusy(true);
+    try {
+      await props.onRefresh();
+    } catch {
+      // The shared vault action already displayed the sync error.
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeSend(send: Send): Promise<void> {
     setBusy(true);
     try {
@@ -295,7 +306,7 @@ export default function SendsPage(props: SendsPageProps) {
             value={search}
             onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
           />
-          <button type="button" className="btn btn-secondary small list-icon-btn" disabled={busy || props.loading} onClick={() => void props.onRefresh()}>
+          <button type="button" className="btn btn-secondary small list-icon-btn" disabled={busy || props.loading} onClick={() => void refreshSends()}>
             <RefreshCw size={14} className="btn-icon" /> {t('txt_refresh')}
           </button>
         </div>

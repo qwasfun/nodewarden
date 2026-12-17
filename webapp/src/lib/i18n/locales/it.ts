@@ -1104,6 +1104,8 @@ const it: Record<string, string> = {
   "txt_uri_match_starts_with": "Inizia con",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Utenti",
+  "txt_vault_sync_failed": "Sincronizzazione della cassaforte non riuscita. Controlla la connessione e riprova.",
+  "txt_changes_saved_sync_failed": "Modifiche salvate, ma la sincronizzazione della cassaforte non è riuscita. Riprova a sincronizzare.",
   "txt_vault_synced": "Cassaforte sincronizzata",
   "txt_verification_code": "Codice di verifica",
   "txt_verify": "Verifica",

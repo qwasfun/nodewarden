@@ -1157,6 +1157,8 @@ const zhTW: Record<string, string> = {
   "txt_uri_match_starts_with": "開始於",
   "txt_uri_match_regular_expression": "正則表達",
   "txt_users": "使用者",
+  "txt_vault_sync_failed": "密碼庫同步失敗。請檢查網路連線後再試一次。",
+  "txt_changes_saved_sync_failed": "變更已儲存，但密碼庫同步失敗。請重新同步。",
   "txt_vault_synced": "密碼庫已同步",
   "txt_verification_code": "驗證碼",
   "txt_verify": "驗證",

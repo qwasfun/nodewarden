@@ -1104,6 +1104,8 @@ const es: Record<string, string> = {
   "txt_uri_match_starts_with": "Empieza con",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Usuarios",
+  "txt_vault_sync_failed": "No se pudo sincronizar la bóveda. Comprueba tu conexión y vuelve a intentarlo.",
+  "txt_changes_saved_sync_failed": "Se guardaron los cambios, pero no se pudo sincronizar la bóveda. Vuelve a sincronizarla.",
   "txt_vault_synced": "Bóveda sincronizada",
   "txt_verification_code": "Código de verificación",
   "txt_verify": "Verificar",

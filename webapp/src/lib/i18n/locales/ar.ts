@@ -1157,6 +1157,8 @@ const ar: Record<string, string> = {
   "txt_uri_match_starts_with": "يبدأ بـ",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "المستخدمون",
+  "txt_vault_sync_failed": "تعذرت مزامنة الخزنة. تحقّق من اتصالك وحاول مرة أخرى.",
+  "txt_changes_saved_sync_failed": "تم حفظ التغييرات، لكن تعذرت مزامنة الخزنة. حاول المزامنة مرة أخرى.",
   "txt_vault_synced": "تمت مزامنة الخزنة",
   "txt_verification_code": "رمز التحقق",
   "txt_verify": "التحقق",
