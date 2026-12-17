@@ -1152,17 +1152,12 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
 // DELETE /api/ciphers/:id
 export async function handleDeleteCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
+  const cipher = await storage.patchCipherMetadata(id, userId, { deletedAt: new Date().toISOString() });
+  if (!cipher) {
+    const existing = await storage.getCipherForUser(id, userId);
+    if (!existing) return errorResponse('Cipher not found', 404);
+    return jsonResponse(cipherToResponse(existing, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request)));
   }
-
-  // Soft delete
-  cipher.deletedAt = new Date().toISOString();
-  cipher.updatedAt = cipher.deletedAt;
-  syncCipherComputedAliases(cipher);
-  await storage.saveCipher(cipher);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherDeleteForRequest(request, env, cipher, revisionDate);
@@ -1173,7 +1168,7 @@ export async function handleDeleteCipher(request: Request, env: Env, userId: str
   });
 
   return jsonResponse(
-    cipherToResponse(cipher, [], cipherResponseOptionsForRequest(request))
+    cipherToResponse(cipher, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request))
   );
 }
 
@@ -1236,33 +1231,20 @@ export async function handlePermanentDeleteCipher(request: Request, env: Env, us
 // PUT /api/ciphers/:id/restore
 export async function handleRestoreCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
-
-  cipher.deletedAt = null;
-  cipher.updatedAt = new Date().toISOString();
-  syncCipherComputedAliases(cipher);
-  await storage.saveCipher(cipher);
+  const cipher = await storage.patchCipherMetadata(id, userId, { deletedAt: null });
+  if (!cipher) return errorResponse('Cipher not found', 404);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherUpdateForRequest(request, env, cipher, revisionDate);
 
   return jsonResponse(
-    cipherToResponse(cipher, [], cipherResponseOptionsForRequest(request))
+    cipherToResponse(cipher, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request))
   );
 }
 
 // PUT /api/ciphers/:id/partial - Update only favorite/folderId
 export async function handlePartialUpdateCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
 
   let body: { folderId?: string | null; favorite?: boolean };
   try {
@@ -1271,27 +1253,24 @@ export async function handlePartialUpdateCipher(request: Request, env: Env, user
     return errorResponse('Invalid JSON', 400);
   }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return errorResponse('Invalid JSON', 400);
   if (body.folderId !== undefined) {
     const folderId = normalizeOptionalId(body.folderId);
     if (folderId) {
       const folderOk = await verifyFolderOwnership(storage, folderId, userId);
       if (!folderOk) return errorResponse('Folder not found', 404);
     }
-    cipher.folderId = folderId;
+    body.folderId = folderId;
   }
-  if (body.favorite !== undefined) {
-    cipher.favorite = body.favorite;
-  }
-  cipher.updatedAt = new Date().toISOString();
-  syncCipherComputedAliases(cipher);
 
-  await storage.saveCipher(cipher);
+  const cipher = await storage.patchCipherMetadata(id, userId, { favorite: body.favorite, folderId: body.folderId });
+  if (!cipher) return errorResponse('Cipher not found', 404);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherUpdateForRequest(request, env, cipher, revisionDate);
 
   return jsonResponse(
-    cipherToResponse(cipher, [], cipherResponseOptionsForRequest(request))
+    cipherToResponse(cipher, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request))
   );
 }
 
@@ -1350,19 +1329,11 @@ function parseCipherIdList(body: { ids?: unknown }): string[] | null {
 // PUT/POST /api/ciphers/:id/archive
 export async function handleArchiveCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
+  const cipher = await storage.patchCipherMetadata(id, userId, { archivedAt: new Date().toISOString() });
+  if (!cipher) {
+    const existing = await storage.getCipherForUser(id, userId);
+    return existing?.deletedAt ? errorResponse('Cannot archive a deleted cipher', 400) : errorResponse('Cipher not found', 404);
   }
-  if (cipher.deletedAt) {
-    return errorResponse('Cannot archive a deleted cipher', 400);
-  }
-
-  cipher.archivedAt = new Date().toISOString();
-  cipher.updatedAt = cipher.archivedAt;
-  normalizeCipherForStorage(cipher);
-  await storage.saveCipher(cipher);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherUpdateForRequest(request, env, cipher, revisionDate);
@@ -1376,16 +1347,8 @@ export async function handleArchiveCipher(request: Request, env: Env, userId: st
 // PUT/POST /api/ciphers/:id/unarchive
 export async function handleUnarchiveCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
-
-  cipher.archivedAt = null;
-  cipher.updatedAt = new Date().toISOString();
-  normalizeCipherForStorage(cipher);
-  await storage.saveCipher(cipher);
+  const cipher = await storage.patchCipherMetadata(id, userId, { archivedAt: null });
+  if (!cipher) return errorResponse('Cipher not found', 404);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
 

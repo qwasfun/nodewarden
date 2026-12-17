@@ -39,15 +39,30 @@ async function fixture(ctx: TestContext) {
       created_at TEXT, updated_at TEXT);
     CREATE TABLE devices(user_id TEXT, push_token TEXT);
   `);
+  // Interleave a second request at the database boundary, just before a cipher write.
+  let competingWrite: (() => Promise<void>) | undefined;
+  async function beforeWrite(sql: string) {
+    if (!competingWrite || !/^(INSERT INTO|UPDATE) ciphers\b/i.test(sql.trim())) return;
+    const compete = competingWrite;
+    competingWrite = undefined;
+    await compete();
+  }
   const db: any = {
     batch: (statements: { run(): Promise<unknown> }[]) => Promise.all(statements.map((statement) => statement.run())),
     prepare(sql: string) {
       let values: any[] = [];
       const statement = {
         bind(...bound: any[]) { values = bound; return statement; },
-        async run() { const result = sqlite.prepare(sql).run(...values); return { success: true, meta: { changes: Number(result.changes) } }; },
+        async run() {
+          await beforeWrite(sql);
+          const result = sqlite.prepare(sql).run(...values);
+          return { success: true, meta: { changes: Number(result.changes) } };
+        },
         async all() { return { success: true, results: sqlite.prepare(sql).all(...values) }; },
-        async first() { return sqlite.prepare(sql).get(...values) ?? null; },
+        async first() {
+          await beforeWrite(sql);
+          return sqlite.prepare(sql).get(...values) ?? null;
+        },
       };
       return statement;
     },
@@ -85,7 +100,8 @@ async function fixture(ctx: TestContext) {
     return response;
   };
   const attachment = { id: attachmentId, cipherId: id, fileName: await encrypt('file.txt'), key: null, size: 7, sizeName: '7 B' };
-  return { storage, base, env, sqlite, route, deletedBlobs, notifications, attachment };
+  const beforeCipherWrite = (resume: () => Promise<void>) => { competingWrite = resume; };
+  return { storage, base, env, sqlite, route, deletedBlobs, notifications, attachment, beforeCipherWrite };
 }
 
 test('whole-second SDK saves accept the current second and reject stale or fractional revisions', async (ctx) => {
@@ -297,6 +313,46 @@ test('concurrent saves from the same revision accept only one, even in the same 
   ));
   assert.deepEqual(response.map((r) => r.status).sort(), [200, 400]);
   assert.equal((await f.storage.getCipherForUser(id, owner))?.updatedAt, '2026-10-04T00:00:00.001Z');
+});
+
+for (const action of ['partial', 'delete', 'restore', 'archive', 'unarchive', 'attachment']) {
+  test(`${action} preserves the password committed by a concurrent full edit`, async (ctx) => {
+    const f = await fixture(ctx);
+    const path = `/api/ciphers/${id}`;
+    await f.storage.saveAttachment(f.attachment);
+    if (action === 'restore') await f.storage.saveCipher({ ...f.base, deletedAt: revision });
+    if (action === 'unarchive') await f.storage.saveCipher({ ...f.base, archivedAt: revision });
+    const password = await encrypt('New password');
+    let editedAt: string | undefined;
+    f.beforeCipherWrite(async () => {
+      const result = await f.route(path, 'PUT', { name: f.base.name, login: { password }, lastKnownRevisionDate: revision });
+      assert.equal(result.status, 200);
+      editedAt = (await result.json() as any).revisionDate;
+    });
+    const response = action === 'attachment'
+      ? await f.route(`${path}/attachment/${attachmentId}`, 'DELETE')
+      : await f.route(`${path}/${action}`, 'PUT', action === 'partial' ? { favorite: true } : undefined);
+    assert.equal(response.status, 200);
+    assert.ok(editedAt);
+    const body = await response.json() as any;
+    const item = await (await f.route(path, 'GET')).json() as any;
+    assert.equal(item.login.password, password);
+    assert.ok(item.revisionDate > editedAt);
+    assert.equal(item.favorite, action === 'partial');
+    assert.equal(!!item.deletedDate, action === 'delete');
+    assert.equal(!!item.archivedDate, action === 'archive');
+    assert.equal(item.attachments?.length ?? 0, action === 'attachment' ? 0 : 1);
+    assert.deepEqual(action === 'attachment' ? body.cipher : body, item);
+  });
+}
+
+test('metadata edits cannot resurrect a concurrently purged cipher or edit another user’s entry', async (ctx) => {
+  const f = await fixture(ctx);
+  f.beforeCipherWrite(() => f.storage.deleteCipher(id, owner));
+  assert.equal((await f.route(`/api/ciphers/${id}/partial`, 'PUT', { favorite: true })).status, 404);
+  assert.equal(await f.storage.getCipher(id), null);
+  assert.equal((await f.route(`/api/ciphers/${otherId}/archive`, 'PUT')).status, 404);
+  assert.equal((await f.storage.getCipher(otherId))?.archivedAt, null);
 });
 
 test('a competing deletion cannot be resurrected by a delayed update', async (ctx) => {

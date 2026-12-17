@@ -59,6 +59,8 @@ import {
   getCipherForUser as findStoredCipherForUser,
   getCiphersByIds as listStoredCiphersByIds,
   getCiphersPage as listStoredCiphersPage,
+  type CipherMetadataPatch,
+  patchCipherMetadata as patchStoredCipherMetadata,
   saveCipher as saveStoredCipher,
   updateCipherIfUnchanged as updateStoredCipherIfUnchanged,
   deleteCipher as deleteStoredCipher,
@@ -76,7 +78,6 @@ import {
   getAttachmentsByCipherIds as listStoredAttachmentsByCipherIds,
   getAttachmentsByUserId as listStoredAttachmentsByUserId,
   saveAttachment as saveStoredAttachment,
-  updateCipherRevisionDate as updateStoredCipherRevisionDate,
 } from './storage-attachment-repo';
 import {
   bulkDeleteSends as deleteStoredSends,
@@ -506,6 +507,10 @@ export class StorageService {
     return updateStoredCipherIfUnchanged(this.db, this.safeBind.bind(this), cipher, expectedUpdatedAt);
   }
 
+  async patchCipherMetadata(id: string, userId: string, patch: CipherMetadataPatch): Promise<Cipher | null> {
+    return patchStoredCipherMetadata(this.db, id, userId, patch);
+  }
+
   async deleteCipher(id: string, userId: string): Promise<void> {
     await deleteStoredCipher(this.db, id, userId);
   }
@@ -636,15 +641,6 @@ export class StorageService {
 
   async deleteAllAttachmentsByCipher(cipherId: string): Promise<void> {
     await deleteStoredAttachmentsByCipher(this.db, cipherId);
-  }
-
-  async updateCipherRevisionDate(cipherId: string): Promise<{ userId: string; revisionDate: string } | null> {
-    return updateStoredCipherRevisionDate(
-      this.getCipher.bind(this),
-      this.saveCipher.bind(this),
-      this.updateRevisionDate.bind(this),
-      cipherId
-    );
   }
 
   // --- Refresh tokens ---

@@ -1,10 +1,7 @@
-import type { Attachment, Cipher } from '../types';
+import type { Attachment } from '../types';
 
 type SafeBind = (stmt: D1PreparedStatement, ...values: any[]) => D1PreparedStatement;
 type SqlChunkSize = (fixedBindCount: number) => number;
-type GetCipher = (id: string) => Promise<Cipher | null>;
-type SaveCipher = (cipher: Cipher) => Promise<void>;
-type UpdateRevisionDate = (userId: string) => Promise<string>;
 
 export async function getAttachment(db: D1Database, id: string): Promise<Attachment | null> {
   const row = await db
@@ -200,18 +197,4 @@ export async function addAttachmentToCipherForUser(
 
 export async function deleteAllAttachmentsByCipher(db: D1Database, cipherId: string): Promise<void> {
   await db.prepare('DELETE FROM attachments WHERE cipher_id = ?').bind(cipherId).run();
-}
-
-export async function updateCipherRevisionDate(
-  getCipherById: GetCipher,
-  saveCipherRecord: SaveCipher,
-  updateRevisionDate: UpdateRevisionDate,
-  cipherId: string
-): Promise<{ userId: string; revisionDate: string } | null> {
-  const cipher = await getCipherById(cipherId);
-  if (!cipher) return null;
-  cipher.updatedAt = new Date().toISOString();
-  await saveCipherRecord(cipher);
-  const revisionDate = await updateRevisionDate(cipher.userId);
-  return { userId: cipher.userId, revisionDate };
 }

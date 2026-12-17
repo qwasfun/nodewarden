@@ -167,6 +167,54 @@ export async function updateCipherIfUnchanged(
   return result.meta.changes === 1;
 }
 
+export interface CipherMetadataPatch {
+  favorite?: boolean;
+  folderId?: string | null;
+  deletedAt?: string | null;
+  archivedAt?: string | null;
+}
+
+// A write in the same millisecond must still invalidate an outstanding full edit.
+const NEXT_CIPHER_REVISION = "max(?, coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds'), ''))";
+const ACTIVE_CIPHER = "deleted_at IS NULL AND json_extract(data, '$.deletedAt') IS NULL AND json_extract(data, '$.deletedDate') IS NULL";
+
+// Apply metadata edits to the current row. Never write back an earlier snapshot
+// of the encrypted payload, or insert a new row if the item was purged.
+export async function patchCipherMetadata(
+  db: D1Database, id: string, userId: string, patch: CipherMetadataPatch
+): Promise<Cipher | null> {
+  const assignments = [`updated_at = ${NEXT_CIPHER_REVISION}`];
+  const values: (string | number | null)[] = [new Date().toISOString()];
+  if (patch.favorite !== undefined) {
+    assignments.push('favorite = ?');
+    values.push(patch.favorite ? 1 : 0);
+  }
+  // Older rows may contain aliases that would otherwise bring cleared values back.
+  const remove: string[] = [];
+  if (patch.folderId !== undefined) {
+    assignments.push('folder_id = ?');
+    remove.push("'$.folderId'", "'$.folder_id'");
+    values.push(patch.folderId);
+  }
+  if (patch.deletedAt !== undefined) {
+    assignments.push('deleted_at = ?');
+    remove.push("'$.deletedAt'", "'$.deletedDate'");
+    values.push(patch.deletedAt);
+  }
+  if (patch.archivedAt !== undefined) {
+    assignments.push('archived_at = ?');
+    remove.push("'$.archivedAt'", "'$.archivedDate'");
+    values.push(patch.archivedAt);
+  }
+  if (remove.length) assignments.push(`data = json_remove(data, ${remove.join(', ')})`);
+  const activeOnly = patch.deletedAt || patch.archivedAt ? `AND ${ACTIVE_CIPHER}` : '';
+  const row = await db.prepare(
+    `UPDATE ciphers SET ${assignments.join(', ')}
+     WHERE id = ? AND user_id = ? ${activeOnly} RETURNING ${selectCipherColumns()}`
+  ).bind(...values, id, userId).first<CipherRow>();
+  return parseCipherRow(row);
+}
+
 function sanitizeIds(ids: string[]): string[] {
   return Array.from(new Set(ids.map((id) => String(id || '').trim()).filter(Boolean)));
 }
@@ -226,7 +274,7 @@ export async function bulkRestoreCiphers(
     await db
       .prepare(
         `UPDATE ciphers
-         SET deleted_at = NULL, updated_at = ?,
+         SET deleted_at = NULL, updated_at = ${NEXT_CIPHER_REVISION},
              data = json_remove(data, '$.deletedAt', '$.deletedDate', '$.updatedAt', '$.revisionDate')
          WHERE user_id = ? AND id IN (${placeholders})`
       )
@@ -342,7 +390,7 @@ export async function bulkMoveCiphers(
     await db
       .prepare(
         `UPDATE ciphers
-         SET folder_id = ?, updated_at = ?,
+         SET folder_id = ?, updated_at = ${NEXT_CIPHER_REVISION},
              data = json_remove(data, '$.folderId', '$.folder_id', '$.updatedAt', '$.revisionDate')
          WHERE user_id = ? AND id IN (${placeholders})`
       )
@@ -373,12 +421,10 @@ export async function bulkArchiveCiphers(
     await db
       .prepare(
         `UPDATE ciphers
-         SET archived_at = ?, updated_at = ?,
+         SET archived_at = ?, updated_at = ${NEXT_CIPHER_REVISION},
              data = json_remove(data, '$.archivedAt', '$.archivedDate', '$.updatedAt', '$.revisionDate')
          WHERE user_id = ? AND id IN (${placeholders})
-           AND deleted_at IS NULL
-           AND json_extract(data, '$.deletedAt') IS NULL
-           AND json_extract(data, '$.deletedDate') IS NULL`
+           AND ${ACTIVE_CIPHER}`
       )
       .bind(now, now, userId, ...chunk)
       .run();
@@ -407,7 +453,7 @@ export async function bulkUnarchiveCiphers(
     await db
       .prepare(
         `UPDATE ciphers
-         SET archived_at = NULL, updated_at = ?,
+         SET archived_at = NULL, updated_at = ${NEXT_CIPHER_REVISION},
              data = json_remove(data, '$.archivedAt', '$.archivedDate', '$.updatedAt', '$.revisionDate')
          WHERE user_id = ? AND id IN (${placeholders})`
       )
