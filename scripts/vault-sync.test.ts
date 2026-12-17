@@ -5,10 +5,12 @@ import { handleAuthenticatedRoute } from '../src/router-authenticated';
 import { StorageService } from '../src/services/storage';
 import { ensureStorageSchema } from '../src/services/storage-schema';
 import { createTestDatabase } from './test-d1';
-import { bytesToBase64, encryptBw } from '../webapp/src/lib/crypto';
+import { bytesToBase64, decryptStr, encryptBw } from '../webapp/src/lib/crypto';
 import { h, render } from 'preact';
 import useVaultSendActions from '../webapp/src/hooks/useVaultSendActions';
 import { decryptSingleCipher } from '../webapp/src/lib/decrypt-cipher';
+import { buildPlainBitwardenJsonDocument } from '../webapp/src/lib/export-formats';
+import { normalizeBitwardenImport } from '../webapp/src/lib/import-formats-bitwarden';
 import { draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
 import { getCachedVaultCoreSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '../webapp/src/lib/api/vault-sync';
 
@@ -354,4 +356,89 @@ test('a failure in the last import chunk rolls back all items and folders before
   assert.equal(last.folderId, folders[0].id);
   assert.equal(last.login?.password, name);
   assert.ok(await f.storage.getRevisionDate(owner) > previous);
+});
+
+test('a plaintext import retains a populated unnamed field without sending its value in cleartext', async (ctx) => {
+  const f = await webVault(ctx);
+  await f.actions.importVault({
+    folders: [], folderRelationships: [],
+    ciphers: [{ type: 1, name: 'Imported', fields: [{ name: '', type: 1, value: 'test value' }] }],
+  }, { folderMode: 'none', targetFolderId: null });
+  const incoming = f.snapshot().ciphers.find((item) => item.id !== f.id)!;
+  const item = await decryptSingleCipher(incoming, enc, mac);
+  assert.equal(item.fields?.[0].decValue, 'test value');
+  assert.equal(item.fields?.[0].type, 1);
+  assert.equal(JSON.stringify(incoming).includes('test value'), false);
+});
+
+async function exportAndReimport(f: Awaited<ReturnType<typeof webVault>>) {
+  const snapshot = await loadVaultCoreSyncSnapshot(f.fetch, f.key, { force: true });
+  const document = await buildPlainBitwardenJsonDocument({
+    folders: snapshot.folders, ciphers: snapshot.ciphers, userEncB64: session.symEncKey, userMacB64: session.symMacKey,
+  });
+  const payload = normalizeBitwardenImport(document);
+  await f.actions.importVault(payload, { folderMode: 'original', targetFolderId: null });
+  const imported = f.snapshot().ciphers.find((cipher) => cipher.id !== f.id)!;
+  assert.ok(imported);
+  return decryptSingleCipher(imported, enc, mac);
+}
+
+test('plaintext export and reimport re-encrypt every history entry, including ciphertext-like passwords', async (ctx) => {
+  const f = await webVault(ctx);
+  const item = (await f.storage.getCipher(f.id))!;
+  const passwords = ['old value', '  ', '', '2.AAAA|BBBB|CCCC'];
+  const passwordHistory = await Promise.all(passwords.map(async (value) => ({
+    lastUsedDate: revision, password: await encrypt(value),
+  })));
+  await f.storage.saveCipher({ ...item, passwordHistory });
+  const imported = await exportAndReimport(f);
+  assert.deepEqual(imported.passwordHistory?.map((row) => row.decPassword), passwords);
+  for (const [i, entry] of imported.passwordHistory!.entries()) {
+    assert.equal(entry.lastUsedDate, revision);
+    assert.notEqual(entry.password, passwords[i]);
+    assert.notEqual(entry.password, passwordHistory[i].password);
+  }
+});
+
+test('reimporting an empty folder keeps unfiled entries unfiled', async (ctx) => {
+  const f = await webVault(ctx);
+  const imported = await exportAndReimport(f);
+  assert.equal(imported.folderId, null);
+  assert.equal(f.snapshot().folders.length, 2);
+});
+
+test('JSON round trip keeps URL ordering, case, match rules and explicit folder relationships', async (ctx) => {
+  const f = await webVault(ctx);
+  const rules = [
+    { uri: '', match: 0 },
+    { uri: '  https://example.test/Exact  ', match: 3 },
+    { uri: 'https://example.test/Foo', match: 3 },
+    { uri: 'https://example.test/foo', match: 3 },
+    { uri: 'https://example.test/foo', match: 2 },
+  ];
+  const item = (await f.storage.getCipher(f.id))!;
+  const uris = await Promise.all(rules.map(async (row) => ({
+    uri: await encrypt(row.uri), match: row.match, uriChecksum: null,
+  })));
+  await f.storage.saveCipher({ ...item, folderId: f.folderId, login: { ...item.login!, uris } });
+  const imported = await exportAndReimport(f);
+  assert.deepEqual(imported.login?.uris?.map(({ decUri, match }) => ({ uri: decUri, match })), rules);
+  assert.ok(imported.folderId && imported.folderId !== f.folderId);
+  assert.ok(f.snapshot().folders.some((folder) => folder.id === imported.folderId));
+});
+
+test('plaintext passkey values that resemble ciphertext are encrypted as entered', async (ctx) => {
+  const f = await webVault(ctx);
+  const opaque = '2.AAAA|BBBB|CCCC';
+  await f.actions.importVault({
+    folders: [], folderRelationships: [],
+    ciphers: [{ type: 1, name: 'Passkey', login: { fido2Credentials: [{
+      credentialId: 'example', keyValue: opaque, rpId: 'example.test', userDisplayName: '  Test  ',
+    }] } }],
+  }, { folderMode: 'none', targetFolderId: null });
+  const item = f.snapshot().ciphers.find((cipher) => cipher.id !== f.id)!;
+  const credential = item.login!.fido2Credentials![0];
+  assert.notEqual(credential.keyValue, opaque);
+  assert.equal(await decryptStr(String(credential.keyValue), enc, mac), opaque);
+  assert.equal(await decryptStr(String(credential.userDisplayName), enc, mac), '  Test  ');
 });

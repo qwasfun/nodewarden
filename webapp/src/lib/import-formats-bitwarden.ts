@@ -80,7 +80,6 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
 
   const ciphers: Array<Record<string, unknown>> = [];
   const folderRelationships: Array<{ key: number; value: number }> = [];
-  let hasAnyExplicitFolderLink = false;
   for (const item of itemsRaw) {
     ciphers.push({
       ...(item && typeof item === 'object' ? item as Record<string, unknown> : {}),
@@ -116,7 +115,7 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
       passwordHistory: Array.isArray(item?.passwordHistory)
         ? item.passwordHistory
             .map((x) => ({ password: x?.password ?? null, lastUsedDate: x?.lastUsedDate ?? null }))
-            .filter((x) => !!x.password)
+            .filter((x) => typeof x.password === 'string')
         : null,
       sshKey: item?.sshKey ?? null,
       bankAccount: item?.bankAccount ?? null,
@@ -127,17 +126,11 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
     if (!folderId) continue;
     const folderIndex = folderIndexById.get(folderId);
     if (folderIndex !== undefined) {
-      hasAnyExplicitFolderLink = true;
       folderRelationships.push({ key: ciphers.length - 1, value: folderIndex });
     }
   }
 
-  if (!hasAnyExplicitFolderLink && folders.length === 1 && ciphers.length > 0) {
-    for (let i = 0; i < ciphers.length; i++) {
-      folderRelationships.push({ key: i, value: 0 });
-    }
-  }
-
+  // Bitwarden omits folderId on unfiled items. Even a single folder can be empty.
   return { ciphers, folders, folderRelationships };
 }
 

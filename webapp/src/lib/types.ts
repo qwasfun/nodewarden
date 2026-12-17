@@ -341,6 +341,7 @@ export interface VaultDraft {
   loginTotp: string;
   loginUris: VaultDraftLoginUri[];
   loginFido2Credentials: Array<Record<string, unknown>>;
+  importedPasswordHistory?: CipherPasswordHistoryEntry[];
   cardholderName: string;
   cardNumber: string;
   cardBrand: string;

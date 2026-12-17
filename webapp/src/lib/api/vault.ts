@@ -606,7 +606,8 @@ function hasUnlabelledFieldData(field: VaultDraftField): boolean {
 async function encryptCustomFields(
   fields: VaultDraftField[],
   enc: Uint8Array,
-  mac: Uint8Array
+  mac: Uint8Array,
+  importing: boolean
 ): Promise<Array<Record<string, unknown>>> {
   const out: Array<Record<string, unknown>> = [];
   for (const field of fields || []) {
@@ -616,7 +617,7 @@ async function encryptCustomFields(
     const linked = type === 3 && field.linkedId != null;
     if (!label && !linked) {
       if (!hasUnlabelledFieldData(field)) continue;
-      throw new Error(t('txt_field_label_is_required'));
+      if (!importing) throw new Error(t('txt_field_label_is_required'));
     }
     out.push({
       ...cipherFieldMetadata(field.extra || {}).extra,
@@ -669,35 +670,20 @@ function toIsoDateOrNow(value: unknown): string {
   return parsed.toISOString();
 }
 
-async function encryptMaybeFidoValue(
-  value: unknown,
-  enc: Uint8Array,
-  mac: Uint8Array,
-  fallback = ''
-): Promise<string> {
-  const normalized = String(value ?? '').trim() || fallback;
-  if (looksLikeCipherString(normalized)) return normalized;
-  return encryptBw(new TextEncoder().encode(normalized), enc, mac);
-}
-
-async function encryptMaybeNullableFidoValue(
-  value: unknown,
-  enc: Uint8Array,
-  mac: Uint8Array
-): Promise<string | null> {
-  const normalized = String(value ?? '').trim();
-  if (!normalized) return null;
-  if (looksLikeCipherString(normalized)) return normalized;
-  return encryptBw(new TextEncoder().encode(normalized), enc, mac);
-}
-
 async function normalizeFido2Credentials(
   credentials: Array<Record<string, unknown>> | null | undefined,
   enc: Uint8Array,
   mac: Uint8Array,
-  stored?: CipherLoginData['fido2Credentials']
+  stored: CipherLoginData['fido2Credentials'],
+  importing: boolean
 ): Promise<Array<Record<string, unknown>> | null> {
   if (!Array.isArray(credentials) || credentials.length === 0) return null;
+  const encryptValue = (value: unknown, fallback = '') => {
+    const text = String(value ?? '') || fallback;
+    if (!importing && looksLikeCipherString(text)) return text;
+    return encryptBw(new TextEncoder().encode(text), enc, mac);
+  };
+  const encryptOptional = (value: unknown) => value == null || value === '' ? null : encryptValue(value);
   const out: Array<Record<string, unknown>> = [];
   for (const credential of credentials) {
     if (!credential || typeof credential !== 'object') continue;
@@ -709,18 +695,18 @@ async function normalizeFido2Credentials(
       continue;
     }
     out.push({
-      credentialId: await encryptMaybeFidoValue(credential.credentialId, enc, mac),
-      keyType: await encryptMaybeFidoValue(credential.keyType, enc, mac, 'public-key'),
-      keyAlgorithm: await encryptMaybeFidoValue(credential.keyAlgorithm, enc, mac, 'ECDSA'),
-      keyCurve: await encryptMaybeFidoValue(credential.keyCurve, enc, mac, 'P-256'),
-      keyValue: await encryptMaybeFidoValue(credential.keyValue, enc, mac),
-      rpId: await encryptMaybeFidoValue(credential.rpId, enc, mac),
-      rpName: await encryptMaybeNullableFidoValue(credential.rpName, enc, mac),
-      userHandle: await encryptMaybeNullableFidoValue(credential.userHandle, enc, mac),
-      userName: await encryptMaybeNullableFidoValue(credential.userName, enc, mac),
-      userDisplayName: await encryptMaybeNullableFidoValue(credential.userDisplayName, enc, mac),
-      counter: await encryptMaybeFidoValue(credential.counter, enc, mac, '0'),
-      discoverable: await encryptMaybeFidoValue(credential.discoverable, enc, mac, 'false'),
+      credentialId: await encryptValue(credential.credentialId),
+      keyType: await encryptValue(credential.keyType, 'public-key'),
+      keyAlgorithm: await encryptValue(credential.keyAlgorithm, 'ECDSA'),
+      keyCurve: await encryptValue(credential.keyCurve, 'P-256'),
+      keyValue: await encryptValue(credential.keyValue),
+      rpId: await encryptValue(credential.rpId),
+      rpName: await encryptOptional(credential.rpName),
+      userHandle: await encryptOptional(credential.userHandle),
+      userName: await encryptOptional(credential.userName),
+      userDisplayName: await encryptOptional(credential.userDisplayName),
+      counter: await encryptValue(credential.counter, '0'),
+      discoverable: await encryptValue(credential.discoverable, 'false'),
       creationDate: toIsoDateOrNow(credential.creationDate),
     });
   }
@@ -978,7 +964,8 @@ export function repairCipherUriChecksums(authedFetch: AuthedFetch, session: Sess
 async function buildCipherPayload(
   session: SessionState,
   draft: VaultDraft,
-  cipher: Cipher | null
+  cipher: Cipher | null,
+  { importing = false } = {}
 ): Promise<Record<string, unknown>> {
   if (!session.symEncKey || !session.symMacKey) throw new Error('Vault key unavailable');
   const userEnc = base64ToBytes(session.symEncKey);
@@ -1003,8 +990,10 @@ async function buildCipherPayload(
     bankAccount: null,
     driversLicense: null,
     passport: null,
-    fields: await encryptCustomFields(draft.customFields || [], keys.enc, keys.mac),
-    passwordHistory: await encryptPasswordHistory(cipher?.passwordHistory, keys.enc, keys.mac),
+    fields: await encryptCustomFields(draft.customFields || [], keys.enc, keys.mac, importing),
+    passwordHistory: type === 1 && cipher
+      ? await buildUpdatedPasswordHistory(cipher, draft, keys.enc, keys.mac)
+      : await encryptPasswordHistory(importing ? draft.importedPasswordHistory : cipher?.passwordHistory, keys.enc, keys.mac),
   };
 
   if (cipher?.id) {
@@ -1030,10 +1019,11 @@ async function buildCipherPayload(
       password: await encryptTextValue(draft.loginPassword, keys.enc, keys.mac),
       totp: await encryptTextValue(draft.loginTotp, keys.enc, keys.mac),
       passwordRevisionDate: passwordChanged ? now : existingLogin.passwordRevisionDate ?? null,
-      fido2Credentials: await normalizeFido2Credentials(draft.loginFido2Credentials ?? storedPasskeys, keys.enc, keys.mac, storedPasskeys),
+      fido2Credentials: await normalizeFido2Credentials(
+        draft.loginFido2Credentials ?? storedPasskeys, keys.enc, keys.mac, storedPasskeys, importing
+      ),
       uris: await encryptUris(draft.loginUris || [], keys.enc, keys.mac),
     };
-    payload.passwordHistory = await buildUpdatedPasswordHistory(cipher, draft, keys.enc, keys.mac);
   } else if (type === 3) {
     payload.card = {
       ...stripDecodedObjectFields(cipher?.card),
@@ -1146,7 +1136,7 @@ async function buildCipherPayload(
 }
 
 export async function buildCipherImportPayload(session: SessionState, draft: VaultDraft): Promise<Record<string, unknown>> {
-  return buildCipherPayload(session, draft, null);
+  return buildCipherPayload(session, draft, null, { importing: true });
 }
 
 export async function createCipher(
