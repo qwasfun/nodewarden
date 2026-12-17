@@ -388,6 +388,73 @@ test('metadata edits cannot resurrect a concurrently purged cipher or edit anoth
   assert.equal((await f.storage.getCipher(otherId))?.archivedAt, null);
 });
 
+test('archiving a legacy entry leaves encrypted fields and unknown metadata intact', async (ctx) => {
+  const f = await fixture(ctx);
+  const data = { Login: { Password: await encrypt('Old password'), Fido2Credentials: [{ keyValue: 'opaque' }] }, custom: ['value'] };
+  f.sqlite.prepare('UPDATE ciphers SET data = ? WHERE id = ?').run(JSON.stringify(data), id);
+  assert.equal((await f.route(`/api/ciphers/${id}/archive`, 'PUT')).status, 200);
+  const row = f.sqlite.prepare('SELECT data FROM ciphers WHERE id = ?').get(id);
+  assert.deepEqual(JSON.parse(String(row?.data)), data);
+});
+
+async function encryptedPasskey() {
+  const credential: Record<string, string> = { creationDate: revision };
+  for (const key of ['credentialId', 'keyType', 'keyAlgorithm', 'keyCurve', 'keyValue', 'rpId', 'counter', 'discoverable']) {
+    credential[key] = await encrypt(key);
+  }
+  return credential;
+}
+
+test('v1.8.2 imported passwords and passkeys remain readable through archive, unarchive and editing', async (ctx) => {
+  const f = await fixture(ctx);
+  const passkey = await encryptedPasskey();
+  const Login = { Password: f.base.login.password, Fido2Credentials: [passkey], future: 'opaque' };
+  // The old importer kept Login and spread it into login, then added eight defaults.
+  const login = {
+    ...Login, username: null, password: null, uris: null, totp: null, autofillOnPageLoad: null,
+    fido2Credentials: null, uri: null, passwordRevisionDate: null,
+  };
+  await f.storage.saveCipher({ ...f.base, Login, login });
+  const path = `/api/ciphers/${id}`;
+  const assertLogin = (item: any) => {
+    assert.equal(item.login.password, Login.Password);
+    assert.deepEqual(item.login.fido2Credentials, [passkey]);
+    assert.equal(item.login.future, 'opaque');
+    assert.equal('Login' in item, false);
+  };
+  assertLogin(await (await f.route(`${path}/archive`, 'PUT')).json());
+  const restored: any = await (await f.route('/api/ciphers/unarchive', 'PUT', { ids: [id] })).json();
+  assertLogin(restored.data[0]);
+  const stored = await f.storage.getCipherForUser(id, owner);
+  assert.deepEqual(stored?.login, login);
+  assert.deepEqual(stored?.Login, Login);
+  assertLogin(await (await f.route(path, 'PUT', { name: await encrypt('Renamed') })).json());
+  const edited: any = await (await f.route(path, 'PUT', {
+    name: f.base.name, login: { ...login, password: null, fido2Credentials: null },
+  })).json();
+  assert.equal(edited.login.password, null);
+  assert.equal(edited.login.fido2Credentials, null);
+  assert.equal((await f.storage.getCipher(id))?.Login, undefined);
+});
+
+test('a stored clear or divergent legacy copy never revives an old password on archive', async (ctx) => {
+  const f = await fixture(ctx);
+  const Password = await encrypt('stale password');
+  const login = {
+    Password, username: null, password: null, totp: null, uris: null, uri: null,
+    autofillOnPageLoad: null, fido2Credentials: null, passwordRevisionDate: null,
+  };
+  for (const Login of [{ Password, password: null }, { Password: await encrypt('different') }]) {
+    await f.storage.saveCipher({ ...f.base, login, Login });
+    const response = await f.route('/api/ciphers/' + id + '/archive', 'PUT');
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as any).login.password, null);
+    const stored = await f.storage.getCipher(id);
+    assert.deepEqual(stored?.login, login);
+    assert.deepEqual(stored?.Login, Login);
+  }
+});
+
 test('a competing deletion cannot be resurrected by a delayed update', async (ctx) => {
   const f = await fixture(ctx);
   const get = StorageService.prototype.getCipherForUser;

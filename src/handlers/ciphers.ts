@@ -300,9 +300,11 @@ const PASSPORT_ENCRYPTED_KEYS = [
   'expirationDate',
 ] as const;
 
-function normalizeCipherForStorage(cipher: Cipher): Cipher {
-  cipher.login = normalizeCipherLoginForStorage(cipher.login);
-  delete cipher.Login;
+function normalizeCipherForStorage(cipher: Cipher, { keepStoredLogin = false } = {}): Cipher {
+  if (!keepStoredLogin) {
+    cipher.login = normalizeCipherLoginForStorage(cipher.login);
+    delete cipher.Login;
+  }
   cipher.sshKey = normalizeCipherSshKeyForCompatibility(cipher.sshKey);
   cipher.folderId = normalizeOptionalId(cipher.folderId);
   const hasArchivedAt = Object.prototype.hasOwnProperty.call(cipher as object, 'archivedAt');
@@ -329,11 +331,33 @@ function normalizeLoginAliases(source: Record<string, any>, keys: readonly strin
   return normalized;
 }
 
+const LOGIN_KEYS = [
+  'username', 'password', 'totp', 'uri', 'uris', 'fido2Credentials', 'autofillOnPageLoad', 'passwordRevisionDate',
+] as const;
+
+function readStoredLogin(cipher: Cipher): Record<string, unknown> | null {
+  const login = readCipherProp<Record<string, unknown>>(cipher, ['login', 'Login']).value;
+  const original = cipher.Login;
+  // v1.8.2 imported PascalCase Login twice, adding a full set of camelCase
+  // defaults only to the second copy. Recover those defaults on read only.
+  // An explicit null in a client update or the original always wins.
+  if (!login || !original || typeof original !== 'object' || !LOGIN_KEYS.every((key) => Object.hasOwn(login, key))) {
+    return login ?? null;
+  }
+  const recovered: Record<string, unknown> = { ...login };
+  for (const key of LOGIN_KEYS) {
+    const alias = key.charAt(0).toUpperCase() + key.slice(1);
+    if (recovered[key] === null && !Object.hasOwn(original, key) && original[alias] != null
+        && JSON.stringify(recovered[alias]) === JSON.stringify(original[alias])) {
+      recovered[key] = original[alias];
+    }
+  }
+  return recovered;
+}
+
 export function normalizeCipherLoginForStorage(login: any): any {
   if (!login || typeof login !== 'object') return login ?? null;
-  const normalized = normalizeLoginAliases(login, [
-    'username', 'password', 'totp', 'uri', 'uris', 'fido2Credentials', 'autofillOnPageLoad', 'passwordRevisionDate',
-  ]);
+  const normalized = normalizeLoginAliases(login, LOGIN_KEYS);
   if (Array.isArray(normalized.uris)) {
     normalized.uris = normalized.uris.map((uri) =>
       uri && typeof uri === 'object' ? normalizeLoginAliases(uri, ['uri', 'uriChecksum', 'match']) : uri);
@@ -796,7 +820,7 @@ export function cipherToResponse(
   const { userId, createdAt, updatedAt, archivedAt, deletedAt, Login: _loginAlias, ...passthrough } = cipher;
   const responseCipherKey = optionalEncString(cipher.key);
   const normalizedLogin = normalizeCipherLoginForCompatibility(
-    readCipherProp(cipher, ['login', 'Login']).value,
+    readStoredLogin(cipher),
     !!responseCipherKey,
     !!options.preserveRepairableUris
   );
@@ -1106,7 +1130,8 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   } else {
     cipher.key = normalizeCipherKeyForStorage(existingCipher.key);
   }
-  cipher.login = nextType === 1 ? (incomingLogin.present ? (incomingLogin.value ?? null) : (existingCipher.login ?? null)) : null;
+  const keepStoredLogin = nextType === 1 && !incomingLogin.present;
+  if (!keepStoredLogin) cipher.login = nextType === 1 ? incomingLogin.value ?? null : null;
   cipher.secureNote = nextType === 2 ? (incomingSecureNote.present ? (incomingSecureNote.value ?? null) : (existingCipher.secureNote ?? null)) : null;
   cipher.card = nextType === 3 ? (incomingCard.present ? (incomingCard.value ?? null) : (existingCipher.card ?? null)) : null;
   cipher.identity = nextType === 4 ? (incomingIdentity.present ? (incomingIdentity.value ?? null) : (existingCipher.identity ?? null)) : null;
@@ -1123,7 +1148,7 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   cipher.folderId = normalizeOptionalId(readNullableFullUpdateField<string>(cipherData, ['folderId', 'FolderId']));
   cipher.notes = readNullableFullUpdateField<string>(cipherData, ['notes', 'Notes']);
   cipher.fields = readNullableFullUpdateField<Cipher['fields']>(cipherData, ['fields', 'Fields']);
-  normalizeCipherForStorage(cipher);
+  normalizeCipherForStorage(cipher, { keepStoredLogin });
   const compatibilityError = validateCipherEncryptedFieldsForCompatibility(cipher);
   if (compatibilityError) return errorResponse(compatibilityError, 400);
 
