@@ -4,6 +4,7 @@ import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter, configure as 
 import type { PreloginKdfConfig } from './api/auth';
 import { base64ToBytes, bytesToBase64, decryptBw, decryptStr, encryptBw, hkdfExpand, pbkdf2 } from './crypto';
 import type { Cipher, Folder } from './types';
+import { t } from './i18n';
 
 configureZipJs({ useWebWorkers: false });
 
@@ -138,43 +139,57 @@ function randomGuid(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function getCipherKeyParts(cipher: Cipher, userEnc: Uint8Array, userMac: Uint8Array): Promise<{ enc: Uint8Array; mac: Uint8Array }> {
+interface ExportKeys {
+  enc: Uint8Array;
+  mac: Uint8Array;
+  fallback?: { enc: Uint8Array; mac: Uint8Array };
+}
+
+async function getCipherKeyParts(cipher: Cipher, userEnc: Uint8Array, userMac: Uint8Array): Promise<ExportKeys> {
+  const userKeys = { enc: userEnc, mac: userMac };
   if (cipher.key && typeof cipher.key === 'string') {
     try {
       const raw = await decryptBw(cipher.key, userEnc, userMac);
       if (raw.length >= 64) {
-        return { enc: raw.slice(0, 32), mac: raw.slice(32, 64) };
+        return { enc: raw.slice(0, 32), mac: raw.slice(32, 64), fallback: userKeys };
       }
     } catch {
-      // Fallback to user key.
+      // Legacy data may still be entirely encrypted with the user key.
     }
   }
-  return { enc: userEnc, mac: userMac };
+  return userKeys;
 }
 
-async function decryptMaybe(value: unknown, enc: Uint8Array, mac: Uint8Array): Promise<string | null> {
-  if (value === null || value === undefined) return null;
+async function decryptMaybe(value: unknown, keys: ExportKeys): Promise<string | null> {
+  if (value == null) return null;
   if (typeof value !== 'string') return String(value);
-  const raw = value;
-  if (!raw) return '';
-  if (!isCipherString(raw)) return raw;
+  if (!isCipherString(value)) return value;
   try {
-    return await decryptStr(raw, enc, mac);
+    return await decryptStr(value, keys.enc, keys.mac);
   } catch {
-    return raw;
+    // A mixed-key item can be exported before background repair finishes.
+    // Only try a second key on values with a verifiable MAC.
+    if (keys.fallback && value.startsWith('2.')) {
+      try {
+        return await decryptStr(value, keys.fallback.enc, keys.fallback.mac);
+      } catch {
+        // Never turn a failed decryption into a password containing ciphertext.
+      }
+    }
+    throw new Error(t('txt_decrypt_failed_2'));
   }
 }
 
-async function deepDecryptUnknown(value: unknown, enc: Uint8Array, mac: Uint8Array): Promise<unknown> {
-  if (value === null || value === undefined) return value;
-  if (typeof value === 'string') return decryptMaybe(value, enc, mac);
+async function deepDecryptUnknown(value: unknown, keys: ExportKeys): Promise<unknown> {
+  if (value == null) return value;
+  if (typeof value === 'string') return decryptMaybe(value, keys);
   if (Array.isArray(value)) {
-    return Promise.all(value.map((item) => deepDecryptUnknown(item, enc, mac)));
+    return Promise.all(value.map((item) => deepDecryptUnknown(item, keys)));
   }
   if (isRecord(value)) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = await deepDecryptUnknown(v, enc, mac);
+      out[k] = await deepDecryptUnknown(v, keys);
     }
     return out;
   }
@@ -299,13 +314,13 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
   const keyParts = await getCipherKeyParts(cipher, userEnc, userMac);
   const out = mapCipherCommonMetadata(cipher);
 
-  out.name = await decryptMaybe(cipher.name ?? null, keyParts.enc, keyParts.mac);
-  out.notes = await decryptMaybe(cipher.notes ?? null, keyParts.enc, keyParts.mac);
+  out.name = await decryptMaybe(cipher.name ?? null, keyParts);
+  out.notes = await decryptMaybe(cipher.notes ?? null, keyParts);
   out.fields = Array.isArray(cipher.fields)
     ? await Promise.all(
         cipher.fields.map(async (field) => ({
-          name: await decryptMaybe(field?.name ?? null, keyParts.enc, keyParts.mac),
-          value: await decryptMaybe(field?.value ?? null, keyParts.enc, keyParts.mac),
+          name: await decryptMaybe(field?.name ?? null, keyParts),
+          value: await decryptMaybe(field?.value ?? null, keyParts),
           type: normalizeNumber(field?.type, 0),
           linkedId: field?.linkedId ?? null,
         }))
@@ -314,20 +329,20 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
 
   if (cipher.login) {
     out.login = {
-      username: await decryptMaybe(cipher.login.username ?? null, keyParts.enc, keyParts.mac),
-      password: await decryptMaybe(cipher.login.password ?? null, keyParts.enc, keyParts.mac),
-      totp: await decryptMaybe(cipher.login.totp ?? null, keyParts.enc, keyParts.mac),
+      username: await decryptMaybe(cipher.login.username ?? null, keyParts),
+      password: await decryptMaybe(cipher.login.password ?? null, keyParts),
+      totp: await decryptMaybe(cipher.login.totp ?? null, keyParts),
       uris: Array.isArray(cipher.login.uris)
         ? await Promise.all(
             cipher.login.uris.map(async (uri) => ({
-              uri: await decryptMaybe(uri?.uri ?? null, keyParts.enc, keyParts.mac),
+              uri: await decryptMaybe(uri?.uri ?? null, keyParts),
               match: (uri as { match?: unknown })?.match ?? null,
             }))
           )
         : [],
       fido2Credentials: Array.isArray(cipher.login.fido2Credentials)
         ? await Promise.all(
-            cipher.login.fido2Credentials.map((credential) => deepDecryptUnknown(credential, keyParts.enc, keyParts.mac))
+            cipher.login.fido2Credentials.map((credential) => deepDecryptUnknown(credential, keyParts))
           )
         : [],
     };
@@ -335,18 +350,17 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
     out.login = null;
   }
 
-  out.card = cipher.card ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.card), keyParts.enc, keyParts.mac) : null;
-  out.identity = cipher.identity ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.identity), keyParts.enc, keyParts.mac) : null;
+  out.card = cipher.card ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.card), keyParts) : null;
+  out.identity = cipher.identity ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.identity), keyParts) : null;
   if (cipher.sshKey) {
     const fingerprint = await decryptMaybe(
       cipher.sshKey.keyFingerprint ?? cipher.sshKey.fingerprint ?? null,
-      keyParts.enc,
-      keyParts.mac
+      keyParts
     );
     out.sshKey = {
-      ...((await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.sshKey), keyParts.enc, keyParts.mac)) as Record<string, unknown>),
-      privateKey: await decryptMaybe(cipher.sshKey.privateKey ?? null, keyParts.enc, keyParts.mac),
-      publicKey: await decryptMaybe(cipher.sshKey.publicKey ?? null, keyParts.enc, keyParts.mac),
+      ...((await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.sshKey), keyParts)) as Record<string, unknown>),
+      privateKey: await decryptMaybe(cipher.sshKey.privateKey ?? null, keyParts),
+      publicKey: await decryptMaybe(cipher.sshKey.publicKey ?? null, keyParts),
       keyFingerprint: fingerprint,
       // Keep legacy alias for compatibility with older importers.
       fingerprint,
@@ -355,13 +369,13 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
     out.sshKey = null;
   }
   out.bankAccount = cipher.bankAccount
-    ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.bankAccount), keyParts.enc, keyParts.mac)
+    ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.bankAccount), keyParts)
     : null;
   out.driversLicense = cipher.driversLicense
-    ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.driversLicense), keyParts.enc, keyParts.mac)
+    ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.driversLicense), keyParts)
     : null;
   out.passport = cipher.passport
-    ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.passport), keyParts.enc, keyParts.mac)
+    ? await deepDecryptUnknown(cloneWithoutDecodedFields(cipher.passport), keyParts)
     : null;
   out.secureNote = cipher.secureNote
     ? {
@@ -372,7 +386,7 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
   out.passwordHistory = Array.isArray(cipher.passwordHistory)
     ? await Promise.all(
         cipher.passwordHistory.map(async (entry) => ({
-          password: await decryptMaybe((entry as { password?: unknown }).password ?? null, keyParts.enc, keyParts.mac),
+          password: await decryptMaybe((entry as { password?: unknown }).password ?? null, keyParts),
           lastUsedDate: normalizeString((entry as { lastUsedDate?: unknown }).lastUsedDate),
         }))
       )
@@ -382,7 +396,7 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
 }
 
 async function decryptFolderName(folder: Folder, userEnc: Uint8Array, userMac: Uint8Array): Promise<string> {
-  const value = await decryptMaybe(folder.name ?? '', userEnc, userMac);
+  const value = await decryptMaybe(folder.name ?? '', { enc: userEnc, mac: userMac });
   return value || '';
 }
 

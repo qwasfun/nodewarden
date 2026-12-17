@@ -442,3 +442,29 @@ test('plaintext passkey values that resemble ciphertext are encrypted as entered
   assert.equal(await decryptStr(String(credential.keyValue), enc, mac), opaque);
   assert.equal(await decryptStr(String(credential.userDisplayName), enc, mac), '  Test  ');
 });
+
+test('plaintext export uses the authenticated fallback for mixed keys before background repair', async (ctx) => {
+  const f = await webVault(ctx);
+  const source = (await f.storage.getCipher(f.id))!;
+  const itemEnc = new Uint8Array(32).fill(3);
+  const itemMac = new Uint8Array(32).fill(4);
+  const key = await encryptBw(new Uint8Array([...itemEnc, ...itemMac]), enc, mac);
+  const name = await encryptBw(new TextEncoder().encode('Mixed'), itemEnc, itemMac);
+  const passwordHistory = [{ password: await encrypt('older'), lastUsedDate: revision }];
+  await f.storage.saveCipher({ ...source, key, name, passwordHistory });
+  const imported = await exportAndReimport(f);
+  assert.equal(imported.decName, 'Mixed');
+  assert.equal(imported.login?.decPassword, 'secret');
+  assert.equal(imported.passwordHistory?.[0].decPassword, 'older');
+});
+
+test('an unreadable password stops plaintext export instead of treating ciphertext as a password', async (ctx) => {
+  const f = await webVault(ctx);
+  const wrong = new Uint8Array(32).fill(99);
+  const password = await encryptBw(new TextEncoder().encode('unreadable'), wrong, wrong);
+  const item = f.snapshot().ciphers[0];
+  await assert.rejects(buildPlainBitwardenJsonDocument({
+    folders: [], ciphers: [{ ...item, login: { ...item.login, password } }],
+    userEncB64: session.symEncKey, userMacB64: session.symMacKey,
+  }));
+});
