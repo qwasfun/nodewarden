@@ -32,7 +32,6 @@ import {
   handleCreateCipher,
   handleUpdateCipher,
   handleDeleteCipher,
-  handleDeleteCipherCompat,
   handlePermanentDeleteCipher,
   handleRestoreCipher,
   handleBulkArchiveCiphers,
@@ -335,7 +334,7 @@ export async function handleAuthenticatedRoute(
     if (subPath === '' || subPath === '/') {
       if (method === 'GET') return handleGetCipher(request, env, userId, cipherId);
       if (method === 'PUT' || method === 'POST') return handleUpdateCipher(request, env, userId, cipherId);
-      if (method === 'DELETE') return handleDeleteCipherCompat(request, env, userId, cipherId);
+      if (method === 'DELETE') return handleDeleteCipher(request, env, userId, cipherId);
     }
 
     if (subPath === '/delete' && method === 'PUT') return handleDeleteCipher(request, env, userId, cipherId);

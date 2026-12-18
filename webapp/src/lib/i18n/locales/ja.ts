@@ -1157,6 +1157,8 @@ const ja: Record<string, string> = {
   "txt_uri_match_starts_with": "前方一致",
   "txt_uri_match_regular_expression": "正規表現",
   "txt_users": "ユーザー",
+  "txt_vault_sync_failed": "保管庫を同期できませんでした。接続を確認してからもう一度お試しください。",
+  "txt_changes_saved_sync_failed": "変更は保存されましたが、保管庫を同期できませんでした。もう一度同期してください。",
   "txt_vault_synced": "保管庫を同期しました",
   "txt_verification_code": "認証コード",
   "txt_verify": "確認",

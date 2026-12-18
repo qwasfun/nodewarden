@@ -197,12 +197,20 @@ export function importCipherToDraft(cipher: Record<string, unknown>, folderId: s
   draft.reprompt = Number(cipher.reprompt || 0) === 1;
   draft.folderId = folderId || '';
 
+  // This path is for plaintext imports. Never interpret a password that
+  // happens to resemble an encrypted string as already encrypted.
+  if (Array.isArray(cipher.passwordHistory)) {
+    draft.importedPasswordHistory = cipher.passwordHistory
+      .filter((entry) => typeof entry?.password === 'string')
+      .map((entry) => ({ decPassword: entry.password, lastUsedDate: asText(entry.lastUsedDate) }));
+  }
+
   const customFieldsRaw = Array.isArray(cipher.fields) ? cipher.fields : [];
   draft.customFields = customFieldsRaw
     .map((raw) => {
       const field = (raw || {}) as Record<string, unknown>;
       const label = asText(field.name).trim();
-      if (!label) return null;
+      if (!label && !asText(field.value) && field.linkedId == null) return null;
       const parsedType = Number(field.type ?? 0);
       const fieldType = parsedType === 1 || parsedType === 2 || parsedType === 3 ? (parsedType as 1 | 2 | 3) : 0;
       return {
@@ -221,28 +229,21 @@ export function importCipherToDraft(cipher: Record<string, unknown>, folderId: s
     draft.loginPassword = asText(login.password);
     draft.loginTotp = asText(login.totp);
     const urisRaw = Array.isArray(login.uris) ? login.uris : [];
-    const seenUris = new Set<string>();
     const uris = urisRaw
       .map((u) => {
         const row = (u || {}) as Record<string, unknown>;
-        const uri = asText(row.uri).trim();
+        const uri = asText(row.uri);
         const matchRaw = row.match;
         return {
           uri,
           match: typeof matchRaw === 'number' && Number.isFinite(matchRaw) ? matchRaw : null,
           originalUri: uri,
-          extra: Object.fromEntries(
-            Object.entries(row).filter(([key]) => !['uri', 'match'].includes(key))
-          ),
+          preserveEmpty: row.uri === '',
+          // Import plaintext only. Compute fresh encrypted checksums on save.
+          extra: {},
         };
       })
-      .filter((u) => {
-        if (!u.uri) return false;
-        const key = u.uri.toLowerCase();
-        if (seenUris.has(key)) return false;
-        seenUris.add(key);
-        return true;
-      });
+      .filter((u) => !!u.uri || u.preserveEmpty);
     draft.loginUris = uris.length ? uris : [{ uri: '', match: null, originalUri: '', extra: {} }];
     if (!draft.loginTotp) {
       const totpFieldIndex = draft.customFields.findIndex((field) => isImportTotpFieldName(field.label));

@@ -1104,6 +1104,8 @@ const fr: Record<string, string> = {
   "txt_uri_match_starts_with": "Commence par",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Utilisateurs",
+  "txt_vault_sync_failed": "Échec de la synchronisation du coffre-fort. Vérifiez votre connexion et réessayez.",
+  "txt_changes_saved_sync_failed": "Les modifications ont été enregistrées, mais la synchronisation du coffre-fort a échoué. Relancez la synchronisation.",
   "txt_vault_synced": "Coffre-fort synchronisé",
   "txt_verification_code": "Code de vérification",
   "txt_verify": "Vérifier",

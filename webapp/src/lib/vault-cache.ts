@@ -8,7 +8,9 @@ export interface VaultCoreSnapshot {
 
 interface VaultCoreCacheRecord {
   cacheKey: string;
-  revisionStamp: number;
+  // Older clients also set revisionStamp on partial updates. Their encrypted
+  // snapshot is still useful offline, but has no verified sync revision.
+  syncRevision?: number;
   savedAt: number;
   snapshot: VaultCoreSnapshot;
 }
@@ -102,7 +104,7 @@ export async function loadCachedVaultCoreSnapshot(cacheKey: string): Promise<Vau
 
 export async function saveCachedVaultCoreSnapshot(
   cacheKey: string,
-  revisionStamp: number,
+  syncRevision: number,
   snapshot: VaultCoreSnapshot
 ): Promise<void> {
   const normalized = String(cacheKey || '').trim();
@@ -110,7 +112,7 @@ export async function saveCachedVaultCoreSnapshot(
   await withStore('readwrite', (store) => new Promise<void>((resolve) => {
     const record: VaultCoreCacheRecord = {
       cacheKey: normalized,
-      revisionStamp,
+      syncRevision,
       savedAt: Date.now(),
       snapshot: sanitizeSnapshotForCache(snapshot),
     };

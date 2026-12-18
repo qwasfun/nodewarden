@@ -56,6 +56,17 @@ function notifyCipherUpdateForRequest(
   });
 }
 
+async function touchAttachmentCipher(
+  storage: StorageService, request: Request, env: Env, cipher: Cipher
+): Promise<Cipher | null> {
+  const updated = await storage.patchCipherMetadata(cipher.id, cipher.userId, {});
+  if (!updated) return null;
+  const revisionDate = await storage.updateRevisionDate(cipher.userId);
+  notifyVaultSyncForRequest(request, env, cipher.userId, revisionDate);
+  notifyCipherUpdateForRequest(request, env, updated, revisionDate);
+  return updated;
+}
+
 function contentDispositionAttachment(fileName: string | null | undefined): string {
   const fallback = 'attachment';
   const value = String(fileName || fallback)
@@ -205,15 +216,9 @@ export async function handleCreateAttachment(
   // Add attachment to cipher
   await storage.addAttachmentToCipherForUser(cipherId, attachmentId, userId);
 
-  // Update cipher revision date
-  const revisionInfo = await storage.updateCipherRevisionDate(cipherId);
-  if (revisionInfo) {
-    notifyVaultSyncForRequest(request, env, revisionInfo.userId, revisionInfo.revisionDate);
-    notifyCipherUpdateForRequest(request, env, cipher, revisionInfo.revisionDate);
-  }
+  const updatedCipher = await touchAttachmentCipher(storage, request, env, cipher);
+  if (!updatedCipher) return errorResponse('Cipher not found', 404);
 
-  // Get updated cipher for response
-  const updatedCipher = await storage.getCipherForUser(cipherId, userId);
   const attachments = await storage.getAttachmentsByCipher(cipherId);
   const jwtSecret = getSafeJwtSecret(env);
   if (!jwtSecret) {
@@ -226,7 +231,7 @@ export async function handleCreateAttachment(
     attachmentId: attachmentId,
     url: buildDirectUploadUrl(request, `/api/ciphers/${cipherId}/attachment/${attachmentId}`, uploadToken),
     fileUploadType: 1,
-    cipherResponse: cipherToResponse(updatedCipher!, attachments),
+    cipherResponse: cipherToResponse(updatedCipher, attachments),
   });
 }
 
@@ -379,11 +384,8 @@ export async function handleUpdateAttachmentMetadata(
   }
 
   await storage.saveAttachment(attachment);
-  const revisionInfo = await storage.updateCipherRevisionDate(cipherId);
-  if (revisionInfo) {
-    notifyVaultSyncForRequest(request, env, revisionInfo.userId, revisionInfo.revisionDate);
-    notifyCipherUpdateForRequest(request, env, cipher, revisionInfo.revisionDate);
-  }
+  const updatedCipher = await touchAttachmentCipher(storage, request, env, cipher);
+  if (!updatedCipher) return errorResponse('Cipher not found', 404);
 
   return jsonResponse({
     object: 'attachment',
@@ -483,22 +485,16 @@ export async function handleDeleteAttachment(
   // Delete attachment metadata
   await storage.deleteAttachmentForUser(attachmentId, userId);
 
-  // Update cipher revision date
-  const revisionInfo = await storage.updateCipherRevisionDate(cipherId);
-  if (revisionInfo) {
-    notifyVaultSyncForRequest(request, env, revisionInfo.userId, revisionInfo.revisionDate);
-    notifyCipherUpdateForRequest(request, env, cipher, revisionInfo.revisionDate);
-    await writeAttachmentAudit(storage, request, revisionInfo.userId, 'attachment.delete', {
-      id: attachmentId,
-      cipherId,
-      size: attachment.size,
-    });
-  }
+  const updatedCipher = await touchAttachmentCipher(storage, request, env, cipher);
+  if (!updatedCipher) return errorResponse('Cipher not found', 404);
+  await writeAttachmentAudit(storage, request, userId, 'attachment.delete', {
+    id: attachmentId,
+    cipherId,
+    size: attachment.size,
+  });
 
-  // Get updated cipher for response
-  const updatedCipher = await storage.getCipherForUser(cipherId, userId);
   const attachments = await storage.getAttachmentsByCipher(cipherId);
-  const cipherResponse = cipherToResponse(updatedCipher!, attachments);
+  const cipherResponse = cipherToResponse(updatedCipher, attachments);
 
   return jsonResponse({
     cipher: cipherResponse,

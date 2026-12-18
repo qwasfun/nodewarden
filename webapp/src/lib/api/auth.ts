@@ -1026,7 +1026,7 @@ export async function deleteAccountPasskey(
 }
 
 export async function getVaultRevisionDate(authedFetch: AuthedFetch): Promise<number> {
-  const resp = await authedFetch('/api/accounts/revision-date');
+  const resp = await authedFetch('/api/accounts/revision-date', { cache: 'no-store' });
   if (!resp.ok) {
     throw new Error('Failed to load revision date');
   }

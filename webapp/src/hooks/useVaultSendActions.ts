@@ -70,7 +70,7 @@ interface UseVaultSendActionsOptions {
   encryptedFolders: VaultFolder[] | undefined;
   refetchCiphers: () => Promise<{ data?: Cipher[] | undefined } | unknown>;
   refetchFolders: () => Promise<{ data?: VaultFolder[] | undefined } | unknown>;
-  refetchSends: () => Promise<unknown>;
+  syncVaultFromServer: () => Promise<void>;
   onNotify: Notify;
   patchEncryptedCiphers: (updater: (prev: Cipher[]) => Cipher[]) => void;
   patchEncryptedFolders: (updater: (prev: VaultFolder[]) => VaultFolder[]) => void;
@@ -78,7 +78,6 @@ interface UseVaultSendActionsOptions {
   patchDecryptedCiphers: (updater: (prev: Cipher[]) => Cipher[]) => void;
   patchDecryptedFolders: (updater: (prev: VaultFolder[]) => VaultFolder[]) => void;
   patchDecryptedSends: (updater: (prev: Send[]) => Send[]) => void;
-  refreshVaultRevisionStamp: () => Promise<void>;
 }
 
 function extractImportIdMaps(cipherMap: ImportedCipherMapEntry[] | null) {
@@ -246,7 +245,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
     encryptedFolders,
     refetchCiphers,
     refetchFolders,
-    refetchSends,
+    syncVaultFromServer,
     onNotify,
     patchEncryptedCiphers,
     patchEncryptedFolders,
@@ -254,7 +253,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
     patchDecryptedCiphers,
     patchDecryptedFolders,
     patchDecryptedSends,
-    refreshVaultRevisionStamp,
   } = options;
   const [downloadingAttachmentKey, setDownloadingAttachmentKey] = useState('');
   const [attachmentDownloadPercent, setAttachmentDownloadPercent] = useState<number | null>(null);
@@ -264,8 +262,15 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
   const [sendUploadPercent, setSendUploadPercent] = useState<number | null>(null);
 
   return useMemo(() => {
-    const refetchVault = async () => {
-      await Promise.all([refetchCiphers(), refetchFolders(), refetchSends()]);
+    // Batch APIs may not return the current item revisions. Keep the local
+    // patch if reloading fails, without making the user retry a committed write.
+    const syncAfterBatch = async (success: string) => {
+      try {
+        await syncVaultFromServer();
+        onNotify('success', success);
+      } catch {
+        onNotify('warning', t('txt_changes_saved_sync_failed'));
+      }
     };
 
     const requireOnlineWrite = () => {
@@ -476,8 +481,13 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
 
     return {
       async refreshVault() {
-        await refetchVault();
-        onNotify('success', t('txt_vault_synced'));
+        try {
+          await syncVaultFromServer();
+          onNotify('success', t('txt_vault_synced'));
+        } catch (error) {
+          onNotify('error', t('txt_vault_sync_failed'));
+          throw error;
+        }
       },
 
       async createVaultItem(draft: VaultDraft, attachments: File[] = []) {
@@ -499,7 +509,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           }
           const finalCipher = attachments.length ? await getCipherById(authedFetch, created.id) : created;
           await decryptAndReplaceOptimistic(optimistic.id, finalCipher);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_item_created'));
         } catch (error) {
           patchDecryptedCiphers((prev) => prev.filter((cipher) => cipher.id !== optimistic.id));
@@ -560,7 +569,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
             ? await getCipherById(authedFetch, cipher.id)
             : updated;
           await decryptAndPatch(finalCipher);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_item_updated'));
         } catch (error) {
           patchCipherBatch([cipher.id], () => previousCipher, { patchEncrypted: false });
@@ -606,7 +614,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           try {
             await permanentDeleteCipher(authedFetch, cipher.id);
             patchCipherBatch([cipher.id], () => null);
-            void refreshVaultRevisionStamp();
             onNotify('success', t('txt_item_deleted_permanently'));
           } catch (error) {
             onNotify('error', error instanceof Error ? error.message : t('txt_permanent_delete_item_failed'));
@@ -615,11 +622,10 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           return;
         }
         const deletedDate = new Date().toISOString();
-        patchCipherBatch([cipher.id], (current) => ({ ...current, deletedDate, archivedDate: null, revisionDate: deletedDate }));
+        patchCipherBatch([cipher.id], (current) => ({ ...current, deletedDate, archivedDate: null, revisionDate: deletedDate }), { patchEncrypted: false });
         try {
           const deleted = await deleteCipher(authedFetch, cipher.id);
           await decryptAndPatch(deleted);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_item_deleted'));
         } catch (error) {
           patchCipherBatch([cipher.id], () => previousCipher, { patchEncrypted: false });
@@ -637,11 +643,10 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         }
         const previousCipher = { ...cipher };
         const archivedDate = new Date().toISOString();
-        patchCipherBatch([cipher.id], (current) => ({ ...current, archivedDate, deletedDate: null, revisionDate: archivedDate }));
+        patchCipherBatch([cipher.id], (current) => ({ ...current, archivedDate, deletedDate: null, revisionDate: archivedDate }), { patchEncrypted: false });
         try {
           const archived = await archiveCipher(authedFetch, cipher.id);
           await decryptAndPatch(archived);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_item_archived'));
         } catch (error) {
           patchCipherBatch([cipher.id], () => previousCipher, { patchEncrypted: false });
@@ -659,11 +664,10 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         }
         const previousCipher = { ...cipher };
         const revisionDate = new Date().toISOString();
-        patchCipherBatch([cipher.id], (current) => ({ ...current, archivedDate: null, revisionDate }));
+        patchCipherBatch([cipher.id], (current) => ({ ...current, archivedDate: null, revisionDate }), { patchEncrypted: false });
         try {
           const unarchived = await unarchiveCipher(authedFetch, cipher.id);
           await decryptAndPatch(unarchived);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_item_unarchived'));
         } catch (error) {
           patchCipherBatch([cipher.id], () => previousCipher, { patchEncrypted: false });
@@ -683,8 +687,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           await bulkDeleteCiphers(authedFetch, ids);
           const deletedDate = new Date().toISOString();
           patchCipherBatch(ids, (cipher) => ({ ...cipher, deletedDate, archivedDate: null }));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_deleted_selected_items'));
+          await syncAfterBatch(t('txt_deleted_selected_items'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_delete_failed'));
           throw error;
@@ -702,8 +705,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           await bulkArchiveCiphers(authedFetch, ids);
           const archivedDate = new Date().toISOString();
           patchCipherBatch(ids, (cipher) => ({ ...cipher, archivedDate, deletedDate: null }));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_archived_selected_items'));
+          await syncAfterBatch(t('txt_archived_selected_items'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_archive_failed'));
           throw error;
@@ -720,8 +722,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         try {
           await bulkUnarchiveCiphers(authedFetch, ids);
           patchCipherBatch(ids, (cipher) => ({ ...cipher, archivedDate: null }));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_unarchived_selected_items'));
+          await syncAfterBatch(t('txt_unarchived_selected_items'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_unarchive_failed'));
           throw error;
@@ -738,8 +739,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         try {
           await bulkMoveCiphers(authedFetch, ids, folderId);
           patchCipherBatch(ids, (cipher) => ({ ...cipher, folderId }));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_moved_selected_items'));
+          await syncAfterBatch(t('txt_moved_selected_items'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_move_failed'));
           throw error;
@@ -772,7 +772,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
             },
             ...prev,
           ]);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_folder_created'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_create_folder_failed'));
@@ -797,8 +796,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           patchFolderBatch([id], () => null);
           patchEncryptedCiphers((prev) => prev.map((cipher) => (cipher.folderId === id ? { ...cipher, folderId: null } : cipher)));
           patchDecryptedCiphers((prev) => prev.map((cipher) => (cipher.folderId === id ? { ...cipher, folderId: null } : cipher)));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_folder_deleted'));
+          await syncAfterBatch(t('txt_folder_deleted'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_delete_folder_failed'));
           throw error;
@@ -831,7 +829,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
               ? { ...folder, name: updated.name || folder.name, decName: nextName, revisionDate: updated.revisionDate }
               : folder
           )));
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_folder_updated'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_update_folder_failed'));
@@ -849,8 +846,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         try {
           await bulkRestoreCiphers(authedFetch, ids);
           patchCipherBatch(ids, (cipher) => ({ ...cipher, deletedDate: null }));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_restored_selected_items'));
+          await syncAfterBatch(t('txt_restored_selected_items'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_restore_failed'));
           throw error;
@@ -867,8 +863,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         try {
           await bulkPermanentDeleteCiphers(authedFetch, ids);
           patchCipherBatch(ids, () => null);
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_deleted_selected_items_permanently'));
+          await syncAfterBatch(t('txt_deleted_selected_items_permanently'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_permanent_delete_failed'));
           throw error;
@@ -891,8 +886,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           patchEncryptedCiphers((prev) => prev.map((cipher) => (cipher.folderId && removedIds.has(cipher.folderId) ? { ...cipher, folderId: null } : cipher)));
           patchDecryptedFolders((prev) => prev.filter((folder) => !removedIds.has(folder.id)));
           patchDecryptedCiphers((prev) => prev.map((cipher) => (cipher.folderId && removedIds.has(cipher.folderId) ? { ...cipher, folderId: null } : cipher)));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_folders_deleted'));
+          await syncAfterBatch(t('txt_folders_deleted'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_delete_all_folders_failed'));
           throw error;
@@ -920,7 +914,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           }
           const created = await createSend(authedFetch, session, draft, fileName ? setSendUploadPercent : undefined);
           upsertSend(created);
-          void refreshVaultRevisionStamp();
           if (autoCopyLink && created.key && session.symEncKey && session.symMacKey) {
             const keyPart = await buildSendShareKey(created.key, session.symEncKey, session.symMacKey);
             const shareUrl = buildPublicSendUrl(window.location.origin, created.accessId, keyPart);
@@ -947,7 +940,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         try {
           const updated = await updateSend(authedFetch, session, send, draft);
           upsertSend(updated);
-          void refreshVaultRevisionStamp();
           if (autoCopyLink && updated.key && session.symEncKey && session.symMacKey) {
             const keyPart = await buildSendShareKey(updated.key, session.symEncKey, session.symMacKey);
             const shareUrl = buildPublicSendUrl(window.location.origin, updated.accessId, keyPart);
@@ -970,7 +962,6 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         try {
           await deleteSend(authedFetch, send.id);
           removeSend(send.id);
-          void refreshVaultRevisionStamp();
           onNotify('success', t('txt_send_deleted'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_delete_send_failed'));
@@ -990,8 +981,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
           const idSet = new Set(ids.map((id) => String(id || '').trim()).filter(Boolean));
           patchEncryptedSends((prev) => prev.filter((send) => !idSet.has(send.id)));
           patchDecryptedSends((prev) => prev.filter((send) => !idSet.has(send.id)));
-          void refreshVaultRevisionStamp();
-          onNotify('success', t('txt_deleted_selected_sends'));
+          await syncAfterBatch(t('txt_deleted_selected_sends'));
         } catch (error) {
           onNotify('error', error instanceof Error ? error.message : t('txt_bulk_delete_sends_failed'));
           throw error;
@@ -1359,8 +1349,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
     profile,
     refetchCiphers,
     refetchFolders,
-    refetchSends,
-    refreshVaultRevisionStamp,
+    syncVaultFromServer,
     session,
     sendUploadPercent,
     uploadingAttachmentName,

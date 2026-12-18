@@ -688,7 +688,8 @@ function toImportStatusCode(message: string): number {
   if (lower.includes('checksum')) return 400;
   if (lower.includes('invalid remote backup path') || lower.includes('please select a backup zip file')) return 409;
   if (lower.includes('invalid backup') || lower.includes('invalid json')) return 400;
-  if (lower.includes('fresh instance')) return 409;
+  if (lower.includes('fresh instance') || lower.includes('vault changed during backup restore')) return 409;
+  if (lower.includes('backup restore is already in progress') || lower.includes('existing attachment differs')) return 409;
   if (lower.includes('not configured') || lower.includes('kv')) return 409;
   return 500;
 }

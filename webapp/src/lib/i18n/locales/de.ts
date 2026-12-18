@@ -1104,6 +1104,8 @@ const de: Record<string, string> = {
   "txt_uri_match_starts_with": "Beginnt mit",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Benutzer",
+  "txt_vault_sync_failed": "Der Tresor konnte nicht synchronisiert werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+  "txt_changes_saved_sync_failed": "Die Änderungen wurden gespeichert. Die Synchronisierung des Tresors ist fehlgeschlagen. Bitte versuchen Sie es erneut.",
   "txt_vault_synced": "Tresor synchronisiert",
   "txt_verification_code": "Bestätigungscode",
   "txt_verify": "Verifizieren",

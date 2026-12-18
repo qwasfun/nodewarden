@@ -1107,6 +1107,8 @@ const zhCN: Record<string, string> = {
   "txt_uri_match_starts_with": "开始于",
   "txt_uri_match_regular_expression": "正则表达",
   "txt_users": "用户",
+  "txt_vault_sync_failed": "密码库同步失败。请检查网络连接后重试。",
+  "txt_changes_saved_sync_failed": "更改已保存，但密码库同步失败。请重试同步。",
   "txt_vault_synced": "密码库已同步",
   "txt_verification_code": "验证码",
   "txt_verify": "验证",
