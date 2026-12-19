@@ -91,6 +91,15 @@
 >   | KV | No | 25 MiB (Cloudflare limit) | 1 GB |
 
 
+## Instance backup and restore
+
+- Database backups include text Sends. Select **Include attachments and file Sends** to migrate vault attachments and file Sends. Remote backups store files incrementally under `attachments/`. Keep that directory and restore from the remote destination in the backup center.
+- Local ZIP files and their extracted contents are each limited to 64 MiB, with up to 10,000 entries and a 32 MiB limit for `db.json`. Export checks these limits in advance. If files make the ZIP too large, use WebDAV or S3 to store them separately.
+- Backups containing Sends use format v2. Update the target instance and Web Vault before restoring. Existing v1 backups are still supported. A replacement can reactivate old links by restoring sharing settings and access counts from the snapshot. Review your shares first.
+- A replacement keeps existing Sends omitted from v1 archives and file Sends excluded by the attachment option. If their owner IDs or wrapped vault keys no longer match, restoration stops before replacing live data.
+
+Custom clients exporting file Sends must set `supportsSendFileBlobs` to `true` in `POST /api/admin/backup/export` or the server returns 409. For each entry in `sendFileBlobs` in `manifest.json`, use its `blobName` to fetch the file via `POST /api/admin/backup/blob` and add it to the ZIP as `sends/{sendId}/{fileId}.bin`. The built-in Web Vault handles these steps automatically.
+
 ## FAQ
 
 - **After forking the repository, why can't I see my repository when connecting GitHub to Cloudflare, or why do I get a 404 after selecting it?**  

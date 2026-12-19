@@ -5,7 +5,7 @@ import { strFromU8, unzipSync, type UnzipFileInfo } from 'fflate';
 import { BlobReader, Uint8ArrayWriter, ZipReader, configure as configureZipJs } from '@zip.js/zip.js';
 import { Download, FileUp } from 'lucide-preact';
 import ConfirmDialog, { useDialogLifecycle } from '@/components/ConfirmDialog';
-import type { CiphersImportPayload } from '@/lib/api/vault';
+import { parseImportCipherIndex, type CiphersImportPayload } from '@/lib/api/vault';
 import {
   type EncryptedJsonMode,
   EXPORT_FORMATS,
@@ -330,7 +330,7 @@ function validateBitwardenZipEntries(entries: Awaited<ReturnType<ZipReader<unkno
   }
 }
 
-async function readBitwardenZipPayload(
+export async function readBitwardenZipPayload(
   file: File,
   passwordRaw: string
 ): Promise<{ jsonText: string; attachments: ImportAttachmentFile[] }> {
@@ -394,7 +394,7 @@ async function readBitwardenZipPayload(
   }
 }
 
-function parseNodeWardenAttachmentArray(raw: unknown): ImportAttachmentFile[] {
+export function parseNodeWardenAttachmentArray(raw: unknown): ImportAttachmentFile[] {
   if (!Array.isArray(raw)) return [];
   const out: ImportAttachmentFile[] = [];
   for (const entry of raw) {
@@ -406,10 +406,9 @@ function parseNodeWardenAttachmentArray(raw: unknown): ImportAttachmentFile[] {
     try {
       const bytes = base64ToBytes(base64);
       const sourceCipherId = String(row.cipherId || '').trim() || null;
-      const indexRaw = Number(row.cipherIndex);
       out.push({
         sourceCipherId,
-        sourceCipherIndex: Number.isFinite(indexRaw) ? indexRaw : null,
+        sourceCipherIndex: parseImportCipherIndex(row.cipherIndex),
         fileName,
         bytes,
       });

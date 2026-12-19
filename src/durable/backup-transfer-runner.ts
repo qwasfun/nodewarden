@@ -19,7 +19,7 @@ import {
   executeConfiguredBackup,
   importAndAuditRemoteBackupFile,
 } from '../handlers/backup';
-import { isSafeBackupAttachmentBlobName, verifyBackupArchiveFileNameChecksum } from '../services/backup-archive';
+import { isSafeBackupBlobName, verifyBackupArchiveFileNameChecksum } from '../services/backup-archive';
 import { zipSync } from 'fflate';
 
 const BACKUP_JOB_STATE_KEY = 'backup.job.state.v1';
@@ -38,6 +38,7 @@ interface RemoteAttachmentChunkRequest {
   destination: BackupDestinationRecord;
   attachments: Array<{
     blobName: string;
+    sizeBytes?: number;
   }>;
 }
 
@@ -372,7 +373,7 @@ export class BackupTransferRunner {
         return badRequest('Remote attachment download payload is invalid');
       }
       const blobName = String(body?.blobName || '').trim();
-      if (!body?.destination || !isSafeBackupAttachmentBlobName(blobName)) {
+      if (!body?.destination || !isSafeBackupBlobName(blobName)) {
         return badRequest('Remote attachment download payload is invalid');
       }
       const file = await downloadRemoteBackupFile(body.destination, `attachments/${blobName}`).catch(() => null);
@@ -398,7 +399,7 @@ export class BackupTransferRunner {
       const blobNames = Array.from(new Set(
         (Array.isArray(body?.blobNames) ? body.blobNames : [])
           .map((blobName) => String(blobName || '').trim())
-          .filter(isSafeBackupAttachmentBlobName)
+          .filter(isSafeBackupBlobName)
       ));
       if (!body?.destination || !blobNames.length || blobNames.length > 40) {
         return badRequest('Remote attachment batch download payload is invalid');
@@ -446,7 +447,7 @@ export class BackupTransferRunner {
 
     for (const attachment of body.attachments) {
       const blobName = String(attachment?.blobName || '').trim();
-      if (!isSafeBackupAttachmentBlobName(blobName)) {
+      if (!isSafeBackupBlobName(blobName)) {
         return badRequest('Attachment chunk payload is invalid');
       }
 
@@ -456,6 +457,9 @@ export class BackupTransferRunner {
       }
 
       const bytes = new Uint8Array(await new Response(object.body).arrayBuffer());
+      if (attachment.sizeBytes !== undefined && bytes.byteLength !== attachment.sizeBytes) {
+        return badRequest(`Attachment blob size mismatch for ${blobName}`, 409);
+      }
       await remoteSession.putFile(`attachments/${blobName}`, bytes, {
         contentType: object.contentType,
       });

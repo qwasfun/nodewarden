@@ -3,6 +3,8 @@ import { KV_MAX_OBJECT_BYTES, deleteBlobObject, getAttachmentObjectKey, getBlobO
 import { BACKUP_SETTINGS_CONFIG_KEY, normalizeImportedBackupSettingsValue } from './backup-config';
 import { YUBICO_BOOTSTRAP_CLAIM_CONFIG_KEY } from './yubico-config';
 import {
+  BACKUP_SEND_COLUMNS,
+  backupSendFile,
   type BackupManifestAttachmentBlob,
   type BackupPayload,
   isSafeBackupAttachmentBlobName,
@@ -31,6 +33,7 @@ type BackupTableName =
   | 'webauthn_credentials'
   | 'folders'
   | 'ciphers'
+  | 'sends'
   | 'attachments';
 
 const BACKUP_TABLES: BackupTableName[] = [
@@ -42,6 +45,7 @@ const BACKUP_TABLES: BackupTableName[] = [
   'folders',
   'ciphers',
   'attachments',
+  'sends',
 ];
 
 function shadowTableName(table: BackupTableName): string {
@@ -60,6 +64,8 @@ export interface BackupImportResultBody {
     ciphers: number;
     attachments: number;
     attachmentFiles: number;
+    sends: number;
+    sendFiles: number;
   };
   skipped: {
     reason: string | null;
@@ -175,6 +181,24 @@ async function validateShadowTableCounts(
   }));
 }
 
+// Older backups have no Send table. Backups made without attachments also
+// omit file Sends. Keep those live rows in the same guarded swap, but only
+// when their original owner and wrapped vault key can be carried forward.
+async function stageExcludedSends(db: D1Database, payload: BackupPayload): Promise<number> {
+  if (payload.db.sends && payload.manifest.includes.attachments) return 0;
+  const condition = payload.db.sends ? 'WHERE s.type = 1' : '';
+  const counts = await db.prepare(`SELECT COUNT(*) AS total, COUNT(restored.id) AS compatible
+    FROM sends s JOIN users u ON u.id = s.user_id
+    LEFT JOIN users__restore restored ON restored.id = u.id AND restored.key = u.key
+    ${condition}`).first<{ total: number; compatible: number }>();
+  if (!counts?.total) return 0;
+  if (counts.compatible !== counts.total) {
+    throw new Error('Backup replacement aborted because existing Sends cannot be preserved for the restored accounts');
+  }
+  await db.prepare(`INSERT INTO sends__restore SELECT s.* FROM sends s ${condition}`).run();
+  return counts.total;
+}
+
 const FRESH_REQUIRED = 'Backup import requires a fresh instance with no vault or send data';
 // Keep this compound query within D1's five-term limit. Attachments have
 // no revision column, so include their metadata in the comparison.
@@ -227,6 +251,7 @@ async function ensureImportTargetIsFresh(db: D1Database): Promise<void> {
 
 function buildResetImportTargetStatements(db: D1Database): D1PreparedStatement[] {
   return [
+    'DELETE FROM sends',
     'DELETE FROM attachments',
     'DELETE FROM ciphers',
     'DELETE FROM folders',
@@ -251,6 +276,9 @@ async function collectCurrentBlobKeys(db: D1Database): Promise<Set<string>> {
     const attachmentId = String(row.id || '').trim();
     if (!cipherId || !attachmentId) continue;
     keys.add(getAttachmentObjectKey(cipherId, attachmentId));
+  }
+  for (const row of await queryRows(db, 'SELECT id, data FROM sends WHERE type = 1')) {
+    keys.add(backupSendFile(row).blobName);
   }
   return keys;
 }
@@ -372,6 +400,7 @@ async function importPreparedBackupRows(db: D1Database, payload: BackupPayload['
       archived_at: row.archived_at ?? null,
     })),
     attachments: cloneRows(payload.attachments || []),
+    sends: cloneRows(payload.sends || []),
   };
   await importBackupRows(db, preparedDb);
   return preparedDb;
@@ -594,6 +623,12 @@ async function reuseExistingAttachment(env: Env, key: string, bytes: Uint8Array)
   throw new AttachmentConflictError('Existing attachment differs from backup. Restore to an empty instance to preserve both files.');
 }
 
+async function stageBackupFile(env: Env, key: string, bytes: Uint8Array, writtenKeys: Set<string>): Promise<void> {
+  if (await reuseExistingAttachment(env, key, bytes)) return;
+  await putBlobObject(env, key, bytes, { size: bytes.byteLength, contentType: 'application/octet-stream' });
+  writtenKeys.add(key);
+}
+
 async function restoreAttachmentFiles(
   env: Env,
   payload: BackupPayload,
@@ -626,13 +661,7 @@ async function restoreAttachmentFiles(
       continue;
     }
     try {
-      if (!(await reuseExistingAttachment(env, key, bytes))) {
-        await putBlobObject(env, key, bytes, {
-          size: bytes.byteLength,
-          contentType: 'application/octet-stream',
-        });
-        writtenKeys.add(key);
-      }
+      await stageBackupFile(env, key, bytes, writtenKeys);
     } catch (error) {
       if (replaceExisting) {
         if (error instanceof AttachmentConflictError) throw error;
@@ -641,6 +670,24 @@ async function restoreAttachmentFiles(
       skippedRows.push(row);
       skippedItems.push({ kind: 'attachment', path, sizeBytes });
     }
+  }
+
+  // A Send pointing at a missing file would create a broken public share.
+  // Never commit the metadata unless its immutable object is available.
+  for (const file of payload.manifest.sendFileBlobs || []) {
+    const kind = getBlobStorageKind(env);
+    if (!kind || (kind === 'kv' && file.sizeBytes > KV_MAX_OBJECT_BYTES)) {
+      throw new Error('Send file cannot be restored to the configured storage');
+    }
+    const bytes = files[`${file.blobName}.bin`] ?? await remote?.loadAttachment(file.blobName);
+    if (!bytes || bytes.byteLength !== file.sizeBytes) {
+      throw new Error('Backup restore aborted because a Send file is missing or incomplete');
+    }
+    if (Date.now() - renewedAt >= 60_000) {
+      await renewRestore(env.DB, token).run();
+      renewedAt = Date.now();
+    }
+    await stageBackupFile(env, file.blobName, bytes, writtenKeys);
   }
 
   return {
@@ -721,6 +768,11 @@ async function importBackupRows(db: D1Database, payload: BackupPayload['db']): P
   );
   await runInsertBatch(
     db,
+    tableName('sends'),
+    buildInsertStatements(db, tableName('sends'), BACKUP_SEND_COLUMNS, payload.sends || [])
+  );
+  await runInsertBatch(
+    db,
     tableName('attachments'),
     buildInsertStatements(db, tableName('attachments'), ['id', 'cipher_id', 'file_name', 'size', 'size_name', 'key'], payload.attachments || [])
   );
@@ -795,6 +847,7 @@ async function restorePreparedBackup(
       replaceExisting,
     });
     const db = await importPreparedBackupRows(env.DB, prepared.payload.db, env);
+    const preservedSends = replaceExisting ? await stageExcludedSends(env.DB, prepared.payload) : 0;
     const counts = {
       config: (db.config || []).length,
       users: (db.users || []).length,
@@ -804,6 +857,7 @@ async function restorePreparedBackup(
       folders: (db.folders || []).length,
       ciphers: (db.ciphers || []).length,
       attachments: (db.attachments || []).length,
+      sends: (db.sends || []).length + preservedSends,
     };
     await validateShadowTableCounts(env.DB, counts);
 
@@ -861,6 +915,8 @@ async function restorePreparedBackup(
           ciphers: (db.ciphers || []).length,
           attachments: restored.imported,
           attachmentFiles: restored.imported,
+          sends: counts.sends - preservedSends,
+          sendFiles: prepared.payload.manifest.sendFileBlobs?.length ?? 0,
         },
         skipped: {
           reason: restored.skipped.reason || prepared.skipped.reason,

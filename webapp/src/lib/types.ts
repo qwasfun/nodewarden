@@ -47,6 +47,11 @@ export interface VaultDraftLoginUri {
   extra?: Record<string, unknown>;
 }
 
+export interface PendingAttachmentUploads {
+  cipherId: string;
+  failed: Array<{ file: File; reason: string; wrappedKey?: string }>;
+}
+
 export interface CipherAttachment {
   id?: string;
   url?: string | null;

@@ -506,6 +506,10 @@ export async function getPasswordHint(email: string): Promise<{ masterPasswordHi
 
 export function createAuthedFetch(getSession: () => SessionState | null, setSession: SessionSetter) {
   return async function authedFetch(input: string, init: RequestInit = {}): Promise<Response> {
+    // A failed response may arrive after the server assigned an attachment ID.
+    // Let the uploader reconcile that metadata before sending another POST.
+    const createsAttachment = init.method?.toUpperCase() === 'POST' &&
+      /^\/api\/ciphers\/[^/]+\/attachment\/v2(?:[?#]|$)/.test(input);
     const retryableRequest = async (headers: Headers): Promise<Response> => {
       const maxAttempts = 3;
       let lastError: unknown;
@@ -513,7 +517,7 @@ export function createAuthedFetch(getSession: () => SessionState | null, setSess
         try {
           const response = await fetch(input, { ...init, headers });
           recordNodeWardenReachable();
-          if (response.status !== 429 && (response.status < 500 || response.status >= 600)) {
+          if (response.status !== 429 && (createsAttachment || response.status < 500 || response.status >= 600)) {
             return response;
           }
           lastError = new Error(`HTTP ${response.status}`);
@@ -522,7 +526,7 @@ export function createAuthedFetch(getSession: () => SessionState | null, setSess
           }
         } catch (error) {
           lastError = error;
-          if (attempt === maxAttempts - 1) {
+          if (createsAttachment || attempt === maxAttempts - 1) {
             recordNodeWardenUnreachable();
             throw error;
           }

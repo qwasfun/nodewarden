@@ -1,11 +1,20 @@
 import { zipSync, unzipSync, type UnzipFileInfo } from 'fflate';
 import type { Env } from '../types';
 import { APP_VERSION } from '../../shared/app-version';
+import {
+  type BackupBlobManifest,
+  type BackupManifestAttachmentBlob,
+  type BackupManifestSendFileBlob,
+  createBackupEntryValidator,
+  preflightBackupZip,
+  validateArchiveSize,
+} from '../../shared/backup-limits';
 import { BACKUP_SETTINGS_CONFIG_KEY } from './backup-config';
 import { YUBICO_BOOTSTRAP_CLAIM_CONFIG_KEY } from './yubico-config';
 import { exportPortableBackupSettingsEnvelope } from './backup-settings-crypto';
 import {
   getAttachmentObjectKey,
+  getSendFileObjectKey,
   getBlobStorageKind,
 } from './blob-store';
 
@@ -25,21 +34,25 @@ import {
 //   envelope must not leave the instance.
 type SqlRow = Record<string, string | number | null>;
 
-const BACKUP_FORMAT_VERSION = 1;
+// Version 1 readers silently ignore new tables. Require v2 whenever a
+// backup carries Sends, so an old reader cannot silently discard them.
+const BACKUP_FORMAT_VERSION = 2;
+export const BACKUP_SEND_COLUMNS = [
+  'id', 'user_id', 'type', 'name', 'notes', 'data', 'key', 'password_hash', 'password_salt',
+  'password_iterations', 'auth_type', 'emails', 'max_access_count', 'access_count', 'disabled',
+  'hide_email', 'created_at', 'updated_at', 'expiration_date', 'deletion_date',
+];
 const BACKUP_RUNNER_LOCK_CONFIG_KEY = 'backup.runner.lock.v1';
 const BACKUP_FILE_HASH_PREFIX_LENGTH = 5;
 // Worker-side backup export must stay well below Cloudflare CPU limits.
 // Prefer store-only ZIP entries over heavier compression to keep exports reliable.
 const BACKUP_TEXT_COMPRESSION_LEVEL = 0;
 const BACKUP_JSON_INDENT = 2;
-export const MAX_BACKUP_ARCHIVE_BYTES = 64 * 1024 * 1024;
-const MAX_BACKUP_ARCHIVE_ENTRY_COUNT = 10_000;
-const MAX_BACKUP_EXTRACTED_BYTES = 64 * 1024 * 1024;
-const MAX_BACKUP_DB_JSON_BYTES = 32 * 1024 * 1024;
+export { MAX_BACKUP_ARCHIVE_BYTES, type BackupManifestAttachmentBlob, type BackupManifestSendFileBlob } from '../../shared/backup-limits';
 const MAX_BACKUP_PATH_SEGMENT_LENGTH = 128;
 
-export interface BackupManifest {
-  formatVersion: 1;
+export interface BackupManifest extends BackupBlobManifest {
+  formatVersion: 1 | 2;
   exportedAt: string;
   appVersion: string;
   storageKind: 'r2' | 'kv' | null;
@@ -49,17 +62,10 @@ export interface BackupManifest {
   };
   blobSummary: {
     attachmentFiles: number;
+    sendFiles?: number;
     totalBytes: number;
     largestObjectBytes: number;
   };
-  attachmentBlobs?: BackupManifestAttachmentBlob[];
-}
-
-export interface BackupManifestAttachmentBlob {
-  cipherId: string;
-  attachmentId: string;
-  blobName: string;
-  sizeBytes: number;
 }
 
 export interface BackupPayload {
@@ -72,6 +78,7 @@ export interface BackupPayload {
     folders: SqlRow[];
     ciphers: SqlRow[];
     attachments: SqlRow[];
+    sends?: SqlRow[];
     webauthn_credentials?: SqlRow[];
   };
 }
@@ -91,6 +98,8 @@ export interface BackupFileIntegrityCheckResult {
 
 export interface BuildBackupArchiveOptions {
   includeAttachments?: boolean;
+  // Browser downloads inline the files. Remote backups store them separately.
+  localExport?: boolean;
   progress?: BackupArchiveBuildProgressReporter;
   timeZone?: string;
 }
@@ -184,12 +193,6 @@ export async function verifyBackupArchiveFileNameChecksum(bytes: Uint8Array, fil
   return result.matches;
 }
 
-function validateArchiveSize(bytes: Uint8Array): void {
-  if (bytes.byteLength > MAX_BACKUP_ARCHIVE_BYTES) {
-    throw new Error(`Backup archive is too large. The current restore limit is ${Math.floor(MAX_BACKUP_ARCHIVE_BYTES / (1024 * 1024))} MiB`);
-  }
-}
-
 function isSafeBackupPathSegment(value: string): boolean {
   if (!value || value.length > MAX_BACKUP_PATH_SEGMENT_LENGTH) return false;
   if (value === '.' || value === '..') return false;
@@ -202,7 +205,33 @@ export function isSafeBackupAttachmentBlobName(value: unknown): boolean {
   return parts.length === 2 && parts.every(isSafeBackupPathSegment);
 }
 
+export function isSafeBackupBlobName(value: string): boolean {
+  return isSafeBackupAttachmentBlobName(value)
+    || (value.startsWith('sends/') && isSafeBackupAttachmentBlobName(value.slice('sends/'.length)));
+}
+
+export function backupSendFile(row: SqlRow): BackupManifestSendFileBlob {
+  const sendId = String(row.id ?? '');
+  let data: { id?: unknown; size?: unknown };
+  try {
+    data = JSON.parse(String(row.data));
+  } catch {
+    throw new Error('Invalid backup Send file data');
+  }
+  const fileId = data?.id;
+  const rawSize = data?.size;
+  const sizeBytes = typeof rawSize === 'string' && /^\d+$/.test(rawSize) ? Number(rawSize) : rawSize;
+  if (!isSafeBackupPathSegment(sendId) || typeof fileId !== 'string' || !isSafeBackupPathSegment(fileId)
+      || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+    throw new Error('Invalid backup Send file metadata');
+  }
+  return { sendId, fileId, sizeBytes, blobName: getSendFileObjectKey(sendId, fileId) };
+}
+
 function isSafeBackupAttachmentEntryName(value: string): boolean {
+  if (value.startsWith('sends/') && value.endsWith('.bin')) {
+    return isSafeBackupAttachmentBlobName(value.slice('sends/'.length, -'.bin'.length));
+  }
   if (!value.startsWith('attachments/') || !value.endsWith('.bin')) return false;
   const relative = value.slice('attachments/'.length, -'.bin'.length);
   return isSafeBackupAttachmentBlobName(relative);
@@ -222,25 +251,10 @@ function validateBackupEntryName(name: string): void {
 }
 
 function createBackupUnzipFilter(): (file: UnzipFileInfo) => boolean {
-  let entryCount = 0;
-  let totalOriginalBytes = 0;
+  const validate = createBackupEntryValidator();
   return (file: UnzipFileInfo): boolean => {
-    entryCount += 1;
-    if (entryCount > MAX_BACKUP_ARCHIVE_ENTRY_COUNT) {
-      throw new Error('Backup archive contains too many files');
-    }
     validateBackupEntryName(file.name);
-    const originalSize = Number(file.originalSize);
-    if (!Number.isFinite(originalSize) || originalSize < 0) {
-      throw new Error(`Backup archive contains an invalid file size: ${file.name}`);
-    }
-    if (file.name === 'db.json' && originalSize > MAX_BACKUP_DB_JSON_BYTES) {
-      throw new Error('Backup archive database payload is too large');
-    }
-    totalOriginalBytes += originalSize;
-    if (totalOriginalBytes > MAX_BACKUP_EXTRACTED_BYTES) {
-      throw new Error('Backup archive expands beyond the current restore limit');
-    }
+    validate(file.name, file.originalSize);
     return true;
   };
 }
@@ -278,6 +292,7 @@ function normalizeParsedBackupDb(value: unknown): BackupPayload['db'] {
     folders: source.folders as SqlRow[],
     ciphers: source.ciphers as SqlRow[],
     attachments: source.attachments as SqlRow[],
+    sends: source.sends as SqlRow[] | undefined,
     webauthn_credentials: source.webauthn_credentials as SqlRow[] | undefined,
   };
 }
@@ -298,7 +313,7 @@ export function parseBackupArchive(
   bytes: Uint8Array,
   options: ParseBackupArchiveOptions = {}
 ): { payload: BackupPayload; files: Record<string, Uint8Array> } {
-  validateArchiveSize(bytes);
+  validateArchiveSize(bytes.byteLength);
   let zipped: Record<string, Uint8Array>;
   try {
     zipped = unzipSync(bytes, { filter: createBackupUnzipFilter() });
@@ -309,22 +324,10 @@ export function parseBackupArchive(
     throw new Error('Invalid backup archive');
   }
 
-  const entryNames = Object.keys(zipped);
-  if (entryNames.length > MAX_BACKUP_ARCHIVE_ENTRY_COUNT) {
-    throw new Error('Backup archive contains too many files');
-  }
-
-  let totalExtractedBytes = 0;
-  for (const entry of entryNames) {
+  const validateExtracted = createBackupEntryValidator();
+  for (const entry of Object.keys(zipped)) {
     validateBackupEntryName(entry);
-    const entryBytes = zipped[entry];
-    totalExtractedBytes += entryBytes.byteLength;
-    if (entry === 'db.json' && entryBytes.byteLength > MAX_BACKUP_DB_JSON_BYTES) {
-      throw new Error('Backup archive database payload is too large');
-    }
-    if (totalExtractedBytes > MAX_BACKUP_EXTRACTED_BYTES) {
-      throw new Error('Backup archive expands beyond the current restore limit');
-    }
+    validateExtracted(entry, zipped[entry].byteLength);
   }
 
   const manifestBytes = zipped['manifest.json'];
@@ -343,10 +346,36 @@ export function parseBackupArchive(
     throw new Error('Backup archive contains invalid JSON metadata');
   }
 
-  if (manifest?.formatVersion !== BACKUP_FORMAT_VERSION) {
+  if (manifest?.formatVersion !== 1 && manifest?.formatVersion !== BACKUP_FORMAT_VERSION) {
     throw new Error('Unsupported backup format version');
   }
   const db = normalizeParsedBackupDb(rawDb);
+  if (manifest.formatVersion === 2) {
+    const sends = ensureRowArray(db.sends, 'sends');
+    if (manifest.tableCounts?.sends !== sends.length || typeof manifest.includes?.attachments !== 'boolean') {
+      throw new Error('Backup archive has inconsistent Send metadata');
+    }
+    // Derive every object key from its owning row. A manifest must never
+    // redirect a download to another Send or to a vault attachment.
+    const refs = manifest.sendFileBlobs;
+    if (!Array.isArray(refs)) throw new Error('Invalid backup Send file list');
+    const byId = new Map(refs.map((file) => [file?.sendId, file]));
+    if (byId.size !== refs.length) throw new Error('Invalid backup Send file count');
+    for (const row of sends) {
+      if (row?.type !== 1) continue;
+      const file = backupSendFile(row);
+      const ref = byId.get(file.sendId);
+      if (!manifest.includes.attachments || ref?.blobName !== file.blobName || ref.fileId !== file.fileId
+          || ref.sizeBytes !== file.sizeBytes) throw new Error('Invalid backup Send file reference');
+      if (!options.allowExternalAttachmentBlobs && !zipped[`${file.blobName}.bin`]) {
+        throw new Error('Backup archive is missing a required Send file');
+      }
+      byId.delete(file.sendId);
+    }
+    if (byId.size) throw new Error('Invalid backup Send file count');
+  } else if (db.sends !== undefined || manifest.tableCounts?.sends !== undefined || manifest.sendFileBlobs?.length) {
+    throw new Error('Backup archive contains unexpected Send data');
+  }
 
   const externalAttachmentKeys = new Set<string>(
     options.allowExternalAttachmentBlobs
@@ -396,6 +425,16 @@ export function validateBackupPayloadContents(
     if (!id || !email) throw new Error('Backup archive contains an invalid user row');
     if (userIds.has(id)) throw new Error(`Backup archive contains duplicate user id: ${id}`);
     userIds.add(id);
+  }
+
+  const sendIds = new Set<string>();
+  for (const row of payload.db.sends || []) {
+    const id = row?.id;
+    if (typeof id !== 'string' || !isSafeBackupPathSegment(id) || !userIds.has(String(row.user_id))
+        || sendIds.has(id) || (row.type !== 0 && row.type !== 1)) {
+      throw new Error('Backup archive contains an invalid Send row');
+    }
+    sendIds.add(id);
   }
 
   for (const row of configRows) {
@@ -491,7 +530,7 @@ export async function buildBackupArchive(
     includeAttachments,
   });
   const encoder = new TextEncoder();
-  const [configRows, userRows, domainSettingsRows, revisionRows, folderRows, cipherRows, attachmentRows, accountPasskeyRows] = await Promise.all([
+  const [configRows, userRows, domainSettingsRows, revisionRows, folderRows, cipherRows, attachmentRows, accountPasskeyRows, sendRows] = await Promise.all([
     queryRows(env.DB, 'SELECT key, value FROM config ORDER BY key ASC'),
     queryRows(env.DB, 'SELECT id, email, name, master_password_hint, master_password_hash, key, private_key, public_key, kdf_type, kdf_iterations, kdf_memory, kdf_parallelism, security_stamp, role, status, verify_devices, totp_secret, totp_recovery_code, yubikey_key1, yubikey_key2, yubikey_key3, yubikey_key4, yubikey_key5, yubikey_nfc, created_at, updated_at FROM users ORDER BY created_at ASC'),
     queryRows(env.DB, 'SELECT user_id, equivalent_domains, custom_equivalent_domains, excluded_global_equivalent_domains, updated_at FROM domain_settings ORDER BY user_id ASC'),
@@ -500,6 +539,7 @@ export async function buildBackupArchive(
     queryRows(env.DB, 'SELECT id, user_id, type, folder_id, name, notes, favorite, data, reprompt, key, created_at, updated_at, archived_at, deleted_at FROM ciphers ORDER BY created_at ASC'),
     queryRows(env.DB, 'SELECT id, cipher_id, file_name, size, size_name, key FROM attachments ORDER BY cipher_id ASC, id ASC'),
     queryRows(env.DB, 'SELECT id, user_id, purpose, name, public_key, credential_id, counter, type, aa_guid, transports, encrypted_user_key, encrypted_public_key, encrypted_private_key, supports_prf, created_at, updated_at FROM webauthn_credentials ORDER BY created_at ASC'),
+    queryRows(env.DB, `SELECT ${BACKUP_SEND_COLUMNS.join(', ')} FROM sends ${includeAttachments ? '' : 'WHERE type = 0'} ORDER BY created_at ASC`),
   ]);
   const exportedConfigRows = sanitizeConfigRowsForExport(configRows);
   const exportedAttachmentRows = includeAttachments ? attachmentRows : [];
@@ -514,8 +554,10 @@ export async function buildBackupArchive(
     };
   });
 
+  const sendFileBlobs = sendRows.filter((row) => row.type === 1).map(backupSendFile);
+  const allBlobs = [...attachmentBlobs, ...sendFileBlobs];
   const manifestBase = {
-    formatVersion: BACKUP_FORMAT_VERSION,
+    formatVersion: sendRows.length ? BACKUP_FORMAT_VERSION : 1,
     exportedAt: date.toISOString(),
     appVersion: APP_VERSION,
     storageKind: getBlobStorageKind(env),
@@ -528,16 +570,19 @@ export async function buildBackupArchive(
       ciphers: cipherRows.length,
       attachments: exportedAttachmentRows.length,
       webauthn_credentials: accountPasskeyRows.length,
+      ...(sendRows.length ? { sends: sendRows.length } : {}),
     },
     includes: {
       attachments: includeAttachments,
     },
     blobSummary: {
       attachmentFiles: attachmentBlobs.length,
-      totalBytes: attachmentBlobs.reduce((sum, item) => sum + item.sizeBytes, 0),
-      largestObjectBytes: attachmentBlobs.reduce((max, item) => Math.max(max, item.sizeBytes), 0),
+      sendFiles: sendFileBlobs.length,
+      totalBytes: allBlobs.reduce((sum, item) => sum + item.sizeBytes, 0),
+      largestObjectBytes: allBlobs.reduce((max, item) => Math.max(max, item.sizeBytes), 0),
     },
-    attachmentBlobs: includeAttachments ? attachmentBlobs : [],
+    attachmentBlobs,
+    sendFileBlobs,
   } satisfies BackupManifest;
 
   const files: Record<string, Uint8Array> = {
@@ -551,9 +596,11 @@ export async function buildBackupArchive(
       ciphers: cipherRows,
       attachments: exportedAttachmentRows,
       webauthn_credentials: accountPasskeyRows,
+      sends: sendRows.length ? sendRows : undefined,
     }, null, BACKUP_JSON_INDENT)),
   };
 
+  preflightBackupZip(files, options.localExport ? manifestBase : undefined);
   await options.progress?.({
     step: 'package_archive',
     fileName: '',
@@ -564,6 +611,7 @@ export async function buildBackupArchive(
     includeAttachments,
   });
   const bytes = zipSync(createZipEntries(files));
+  validateArchiveSize(bytes.byteLength);
   const fileHashPrefix = (await sha256Hex(bytes)).slice(0, BACKUP_FILE_HASH_PREFIX_LENGTH);
   const backupTimeZone = options.timeZone || 'UTC';
   const fileName = buildBackupFileNameInTimeZone(date, fileHashPrefix, backupTimeZone);

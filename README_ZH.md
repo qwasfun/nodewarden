@@ -91,6 +91,15 @@
 >   | KV | 不需要 | 25 MiB（Cloudflare限制） | 1 GB |
 
 
+## 实例备份与还原
+
+- 文本型 Send 随数据库备份。要迁移文件型 Send 和保险库附件，请勾选「包含附件和文件型 Send」。远程备份会将文件增量保存到 `attachments/` 目录，还原时请保留该目录并从备份中心选择远端备份。
+- 本地 ZIP 和解压后内容均不得超过 64 MiB，最多 10,000 个文件，`db.json` 上限为 32 MiB。超限会在导出时提示。如果是附件导致超限，可以改用 WebDAV 或 S3 分开存放文件。
+- 带 Send 的备份使用 v2 格式，还原前请更新目标实例和 Web 端。旧版 v1 备份仍可还原。覆盖还原会将备份内的分享状态和访问次数还原到备份时点，旧链接可能重新生效。请先确认分享范围。
+- 对于 v1 未备份的 Send 和未勾选附件时排除的文件型 Send，覆盖还原会保留原实例中的对应分享。如果账户 ID 或加密后的保险库密钥不匹配，还原会中止，原数据保持不变。
+
+自定义客户端导出文件型 Send 时，须在 `POST /api/admin/backup/export` 请求中设置 `supportsSendFileBlobs` 为 `true`，否则服务器会返回 409。请遍历 `manifest.json` 中的 `sendFileBlobs`，按 `blobName` 调用 `POST /api/admin/backup/blob`，并将文件写入 ZIP 的 `sends/{sendId}/{fileId}.bin`。内置 Web 端会自动完成这些步骤。
+
 ## 常见问题：
 - **Fork 完仓库后，在 Cloudflare 连接 GitHub 账户时看不到自己的仓库，或者选择仓库后返回 404？**  
   这通常与 GitHub Fork 仓库的识别或 Cloudflare 对仓库的授权/同步有关。如果 Fork 后仓库名称、描述等信息与上游项目高度一致，可能更容易触发相关限制或异常。建议在 Fork 时就将仓库名称修改为与上游不同的名称，并同时修改仓库描述，例如改为 `2233warden`。如果已经完成 Fork，也可以直接在 GitHub 仓库设置中修改名称和描述，然后重新尝试在 Cloudflare 中连接。

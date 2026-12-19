@@ -28,7 +28,7 @@ import {
 } from '@/lib/backup-center';
 import { BACKUP_PROGRESS_EVENT, type BackupProgressDetail, type BackupProgressOperation } from '@/lib/backup-restore-progress';
 import { RECOMMENDED_PROVIDERS, type RecommendedProvider } from '@/lib/backup-recommendations';
-import { t } from '@/lib/i18n';
+import { t, translateServerError } from '@/lib/i18n';
 import { BackupDestinationDetail } from './backup-center/BackupDestinationDetail';
 import { BackupDestinationSidebar } from './backup-center/BackupDestinationSidebar';
 import { BackupOperationsSidebar } from './backup-center/BackupOperationsSidebar';
@@ -264,7 +264,7 @@ export default function BackupCenterPage(props: BackupCenterPageProps) {
   }
 
   function showActionError(error: unknown, fallback: string): string {
-    const message = error instanceof Error ? error.message : fallback;
+    const message = error instanceof Error ? translateServerError(error.message, fallback) : fallback;
     setLocalError(message);
     if (backupPasswordSubmitting || pendingBackupVerification) {
       setBackupPasswordError(message);

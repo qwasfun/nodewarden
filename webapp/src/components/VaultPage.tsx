@@ -1,5 +1,6 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import LoadingState from '@/components/LoadingState';
+import ConfirmDialog from '@/components/ConfirmDialog';
 import VaultDialogs from '@/components/vault/VaultDialogs';
 import VaultDetailView from '@/components/vault/VaultDetailView';
 import VaultEditor from '@/components/vault/VaultEditor';
@@ -34,7 +35,7 @@ import {
 import { calcTotpNow, type TotpCodeResult } from '@/lib/crypto';
 import { computeSshFingerprint, generateDefaultSshKeyMaterial } from '@/lib/ssh';
 import { ChevronLeft } from 'lucide-preact';
-import type { Cipher, CustomFieldType, Folder, VaultDraft, VaultDraftField } from '@/lib/types';
+import type { Cipher, CustomFieldType, Folder, PendingAttachmentUploads, VaultDraft, VaultDraftField } from '@/lib/types';
 import { t } from '@/lib/i18n';
 
 interface VaultPageProps {
@@ -44,7 +45,8 @@ interface VaultPageProps {
   error: string;
   emailForReprompt: string;
   onRefresh: () => Promise<void>;
-  onCreate: (draft: VaultDraft, attachments?: File[]) => Promise<void>;
+  onCreate: (draft: VaultDraft, attachments?: File[]) => Promise<PendingAttachmentUploads | void>;
+  onRetryAttachments: (pending: PendingAttachmentUploads) => Promise<PendingAttachmentUploads | void>;
   onUpdate: (cipher: Cipher, draft: VaultDraft, options?: { addFiles?: File[]; removeAttachmentIds?: string[] }) => Promise<void>;
   onDelete: (cipher: Cipher) => Promise<void>;
   onArchive: (cipher: Cipher) => Promise<void>;
@@ -113,6 +115,7 @@ export default function VaultPage(props: VaultPageProps) {
   const [totpLive, setTotpLive] = useState<TotpCodeResult | null>(null);
   const [hiddenFieldVisibleMap, setHiddenFieldVisibleMap] = useState<Record<number, boolean>>({});
   const [attachmentQueue, setAttachmentQueue] = useState<File[]>([]);
+  const [pendingUploads, setPendingUploads] = useState<PendingAttachmentUploads | null>(null);
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [repromptOpen, setRepromptOpen] = useState(false);
@@ -820,7 +823,7 @@ const folderName = useCallback((id: string | null | undefined): string => {
   }
 
   async function saveDraft(): Promise<void> {
-    if (!draft) return;
+    if (!draft || busy) return;
     let nextDraft = draft;
     if (nextDraft.type === 5) {
       const computedFingerprint = await computeSshFingerprint(nextDraft.sshPublicKey);
@@ -843,7 +846,11 @@ const folderName = useCallback((id: string | null | undefined): string => {
     setBusy(true);
     try {
       if (isCreating) {
-        await props.onCreate(nextDraft, attachmentQueue);
+        const pending = await props.onCreate(nextDraft, attachmentQueue);
+        if (pending) {
+          setSelectedCipherId(pending.cipherId);
+          setPendingUploads(pending);
+        }
       } else if (editedCipher) {
         const removeAttachmentIds = Object.keys(removedAttachmentIds).filter((id) => !!removedAttachmentIds[id]);
         await props.onUpdate(editedCipher, nextDraft, {
@@ -860,6 +867,16 @@ const folderName = useCallback((id: string | null | undefined): string => {
       if (isMobileLayout) setMobilePanel('detail');
     } catch {
       // The action layer already shows the user-facing error toast.
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryAttachments(): Promise<void> {
+    if (!pendingUploads || busy) return;
+    setBusy(true);
+    try {
+      setPendingUploads((await props.onRetryAttachments(pendingUploads)) || null);
     } finally {
       setBusy(false);
     }
@@ -1381,6 +1398,31 @@ const folderName = useCallback((id: string | null | undefined): string => {
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={!!pendingUploads}
+        title={t('txt_item_created')}
+        message={t('txt_item_saved_uploads_failed', { count: pendingUploads?.failed.length ?? 0 })}
+        confirmText={t('txt_retry_failed_uploads')}
+        cancelText={t('txt_close')}
+        confirmDisabled={busy}
+        cancelDisabled={busy}
+        onCancel={() => setPendingUploads(null)}
+        onConfirm={() => void retryAttachments()}
+      >
+        <div className="import-summary-failed-list max-h-[35dvh] overflow-auto text-start wrap-anywhere">
+          <ul>
+            {pendingUploads?.failed.map(({ file, reason }, index) => (
+              <li key={index}><strong>{file.name}</strong> — {reason}</li>
+            ))}
+          </ul>
+        </div>
+        {props.uploadingAttachmentName && (
+          <div className="dialog-message wrap-anywhere" role="status">
+            {t('txt_uploading_attachment_named', { name: props.uploadingAttachmentName })}
+          </div>
+        )}
+      </ConfirmDialog>
 
       <VaultDialogs
         busy={busy}

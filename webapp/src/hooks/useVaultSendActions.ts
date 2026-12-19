@@ -56,7 +56,7 @@ import {
 import { deriveLoginHash, getPreloginKdfConfig, verifyMasterPassword } from '@/lib/api/auth';
 import type { AuthedFetch } from '@/lib/api/shared';
 import { downloadBytesAsFile } from '@/lib/download';
-import type { Cipher, Folder as VaultFolder, Profile, Send, SendDraft, SessionState, VaultDraft } from '@/lib/types';
+import type { Cipher, Folder as VaultFolder, PendingAttachmentUploads, Profile, Send, SendDraft, SessionState, VaultDraft } from '@/lib/types';
 
 type Notify = (type: 'success' | 'error' | 'warning', text: string) => void;
 
@@ -81,17 +81,24 @@ interface UseVaultSendActionsOptions {
 }
 
 function extractImportIdMaps(cipherMap: ImportedCipherMapEntry[] | null) {
-  const byIndex = new Map<number, string>();
-  const bySourceId = new Map<string, string>();
-  for (const row of cipherMap || []) {
-    const idx = Number(row?.index);
-    const id = String(row?.id || '').trim();
-    if (!Number.isFinite(idx) || !id) continue;
-    byIndex.set(idx, id);
-    const sourceId = String(row?.sourceId || '').trim();
-    if (sourceId) bySourceId.set(sourceId, id);
+  const byIndex = new Map<number, string | null>();
+  const bySourceId = new Map<string, string | null>();
+  for (const { index, id, sourceId } of cipherMap || []) {
+    // Keep duplicate references ambiguous instead of letting the last row win.
+    byIndex.set(index, byIndex.has(index) ? null : id);
+    if (sourceId) bySourceId.set(sourceId, bySourceId.has(sourceId) ? null : id);
   }
   return { byIndex, bySourceId };
+}
+
+function importedAttachmentTarget(attachment: ImportAttachmentFile, maps: ReturnType<typeof extractImportIdMaps>) {
+  const sourceId = attachment.sourceCipherId?.trim();
+  const index = attachment.sourceCipherIndex;
+  const byId = sourceId ? maps.bySourceId.get(sourceId) : null;
+  const byIndex = index != null ? maps.byIndex.get(index) : null;
+  // When both references are supplied, require agreement. Never guess an alternative owner.
+  if (sourceId && index != null && byId !== byIndex) return null;
+  return sourceId ? byId : byIndex;
 }
 
 function createOptimisticCipherId(): string {
@@ -429,7 +436,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
 
     const uploadImportedAttachments = async (
       attachments: ImportAttachmentFile[],
-      idMaps: { byIndex: Map<number, string>; bySourceId: Map<string, string> }
+      idMaps: ReturnType<typeof extractImportIdMaps>
     ): Promise<{ total: number; imported: number; failed: Array<{ fileName: string; reason: string }> }> => {
       if (!attachments.length) {
         return { total: 0, imported: 0, failed: [] };
@@ -442,11 +449,7 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
       let imported = 0;
 
       for (const attachment of attachments) {
-        const sourceId = String(attachment.sourceCipherId || '').trim();
-        const sourceIndex = Number(attachment.sourceCipherIndex);
-        const byId = sourceId ? idMaps.bySourceId.get(sourceId) : null;
-        const byIndex = Number.isFinite(sourceIndex) ? idMaps.byIndex.get(sourceIndex) : null;
-        const targetCipherId = byId || byIndex || null;
+        const targetCipherId = importedAttachmentTarget(attachment, idMaps);
         if (!targetCipherId) {
           failed.push({
             fileName: String(attachment.fileName || '').trim() || 'attachment.bin',
@@ -458,8 +461,9 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         const name = String(attachment.fileName || '').trim() || 'attachment.bin';
         const fileBytes = Uint8Array.from(attachment.bytes);
         const file = new File([fileBytes], name, { type: 'application/octet-stream' });
-        const cipher = cipherById.get(targetCipherId) || null;
         try {
+          const cipher = cipherById.get(targetCipherId) ?? await getCipherById(importAuthedFetch, targetCipherId);
+          if (cipher.id !== targetCipherId) throw new Error(t('txt_import_attachment_target_not_found'));
           setUploadingAttachmentName(name);
           setAttachmentUploadPercent(0);
           await uploadCipherAttachment(importAuthedFetch, session, targetCipherId, file, cipher, setAttachmentUploadPercent);
@@ -478,6 +482,37 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
       await refetchCiphers();
       return { total: attachments.length, imported, failed };
     };
+
+    async function uploadCreatedItemAttachments(
+      cipher: Cipher,
+      files: Array<{ file: File; wrappedKey?: string }>,
+      success: string
+    ): Promise<PendingAttachmentUploads | void> {
+      const failed: PendingAttachmentUploads['failed'] = [];
+      for (const { file, wrappedKey } of files) {
+        const attempt = { wrappedKey };
+        try {
+          if (!session) throw new Error(t('txt_vault_key_unavailable'));
+          setUploadingAttachmentName(file.name);
+          setAttachmentUploadPercent(0);
+          await uploadCipherAttachment(authedFetch, session, cipher.id, file, cipher, setAttachmentUploadPercent, attempt);
+        } catch (error) {
+          failed.push({ file, ...attempt, reason: error instanceof Error ? error.message : t('txt_upload_attachment_failed') });
+        } finally {
+          setUploadingAttachmentName('');
+          setAttachmentUploadPercent(null);
+        }
+      }
+
+      // The item and every successful upload are committed even if this last read fails.
+      try {
+        await decryptAndPatch(await getCipherById(authedFetch, cipher.id));
+        if (!failed.length) onNotify('success', success);
+      } catch {
+        onNotify('warning', t('txt_changes_saved_sync_failed'));
+      }
+      if (failed.length) return { cipherId: cipher.id, failed };
+    }
 
     return {
       async refreshVault() {
@@ -500,23 +535,34 @@ export default function useVaultSendActions(options: UseVaultSendActionsOptions)
         }
         const optimistic = optimisticCipherFromDraft(draft, null);
         patchDecryptedCiphers((prev) => [optimistic, ...prev.filter((cipher) => cipher.id !== optimistic.id)]);
+        let created: Cipher;
         try {
-          const created = await createCipher(authedFetch, session, draft);
-          for (const file of attachments) {
-            setUploadingAttachmentName(file.name);
-            setAttachmentUploadPercent(0);
-            await uploadCipherAttachment(authedFetch, session, created.id, file, undefined, setAttachmentUploadPercent);
-          }
-          const finalCipher = attachments.length ? await getCipherById(authedFetch, created.id) : created;
-          await decryptAndReplaceOptimistic(optimistic.id, finalCipher);
-          onNotify('success', t('txt_item_created'));
+          created = await createCipher(authedFetch, session, draft);
         } catch (error) {
           patchDecryptedCiphers((prev) => prev.filter((cipher) => cipher.id !== optimistic.id));
           onNotify('error', error instanceof Error ? error.message : t('txt_create_item_failed'));
           throw error;
-        } finally {
-          setUploadingAttachmentName('');
-          setAttachmentUploadPercent(null);
+        }
+        // A retry after this point must never replay the item POST.
+        try {
+          await decryptAndReplaceOptimistic(optimistic.id, created);
+          if (!attachments.length) onNotify('success', t('txt_item_created'));
+        } catch {
+          patchDecryptedCiphers((prev) => prev.filter((cipher) => cipher.id !== optimistic.id));
+          onNotify('warning', t('txt_changes_saved_sync_failed'));
+        }
+        if (attachments.length) return uploadCreatedItemAttachments(created, attachments.map((file) => ({ file })), t('txt_item_created'));
+      },
+
+      async retryVaultAttachments(pending: PendingAttachmentUploads) {
+        try {
+          requireOnlineWrite();
+          const cipher = await getCipherById(authedFetch, pending.cipherId);
+          if (cipher.id !== pending.cipherId || cipher.deletedDate) throw new Error(t('txt_item_changed_elsewhere'));
+          return uploadCreatedItemAttachments(cipher, pending.failed, t('txt_item_updated'));
+        } catch (error) {
+          onNotify('error', error instanceof Error ? error.message : t('txt_upload_attachment_failed'));
+          return pending;
         }
       },
 

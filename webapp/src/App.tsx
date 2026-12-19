@@ -2032,6 +2032,7 @@ export default function App() {
     onImportEncryptedRaw: vaultSendActions.importEncryptedRaw,
     onExport: vaultSendActions.exportVault,
     onCreateVaultItem: vaultSendActions.createVaultItem,
+    onRetryVaultAttachments: vaultSendActions.retryVaultAttachments,
     onUpdateVaultItem: vaultSendActions.updateVaultItem,
     onDeleteVaultItem: vaultSendActions.deleteVaultItem,
     onArchiveVaultItem: vaultSendActions.archiveVaultItem,

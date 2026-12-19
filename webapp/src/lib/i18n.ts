@@ -147,6 +147,15 @@ export function translateServerError(message: string | null | undefined, fallbac
     return t('txt_backup_error_destination_limit', { count: backupDestinationLimitMatch[1] });
   }
 
+  const backupLimit = normalized.match(/^Backup archive (is too large|database payload is too large|contains too many files)\. The current restore limit is (\d+) (?:MiB|files)$/);
+  if (backupLimit) {
+    if (backupLimit[1] === 'contains too many files') return t('txt_backup_error_entry_limit', { count: backupLimit[2] });
+    if (backupLimit[1] === 'database payload is too large') return t('txt_backup_error_database_limit', { size: backupLimit[2] });
+    return t('txt_backup_error_archive_limit', { size: backupLimit[2] });
+  }
+  const expandedLimit = normalized.match(/^Backup archive expands beyond the current restore limit of (\d+) MiB$/);
+  if (expandedLimit) return t('txt_backup_error_archive_limit', { size: expandedLimit[1] });
+
   const backupArchiveVerificationMatch = normalized.match(/^Backup archive upload verification failed after (\d+) attempts: (.+)$/i);
   if (backupArchiveVerificationMatch) {
     return t('txt_backup_error_archive_upload_verification_failed_attempts', {
@@ -188,6 +197,7 @@ export function translateServerError(message: string | null | undefined, fallbac
     'Backup destination type is invalid': 'txt_backup_error_destination_type_invalid',
     'Backup destinations are invalid': 'txt_backup_error_destinations_invalid',
     'Backup export payload is invalid': 'txt_backup_error_export_payload_invalid',
+    'This backup includes Send files. Update the Web Vault and retry the export.': 'txt_backup_error_send_update_required',
     'Backup file checksum does not match its filename': 'txt_backup_error_file_checksum_mismatch',
     'Backup file is required': 'txt_backup_error_file_required',
     'Backup interval hours must be between 1 and 99': 'txt_backup_error_interval_hours_range',

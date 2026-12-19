@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { Env } from '../src/types';
 import { handleAuthenticatedRoute } from '../src/router-authenticated';
+import { handlePublicDownloadAttachment } from '../src/handlers/attachments';
 import { StorageService } from '../src/services/storage';
 import { ensureStorageSchema } from '../src/services/storage-schema';
 import { createTestDatabase } from './test-d1';
@@ -9,10 +10,11 @@ import { bytesToBase64, decryptStr, encryptBw } from '../webapp/src/lib/crypto';
 import { h, render } from 'preact';
 import useVaultSendActions from '../webapp/src/hooks/useVaultSendActions';
 import { decryptSingleCipher } from '../webapp/src/lib/decrypt-cipher';
-import { buildPasswordProtectedBitwardenJsonString, buildPlainBitwardenJsonDocument } from '../webapp/src/lib/export-formats';
+import { buildBitwardenZipBytes, buildPasswordProtectedBitwardenJsonString, buildPlainBitwardenJsonDocument } from '../webapp/src/lib/export-formats';
 import { normalizeBitwardenImport } from '../webapp/src/lib/import-formats-bitwarden';
-import { decryptPasswordProtectedExport } from '../webapp/src/components/ImportPage';
-import { draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
+import { decryptPasswordProtectedExport, parseNodeWardenAttachmentArray, readBitwardenZipPayload } from '../webapp/src/components/ImportPage';
+import { createEmptyDraft, draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
+import { createAuthedFetch } from '../webapp/src/lib/api/auth';
 import { getCachedVaultCoreSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '../webapp/src/lib/api/vault-sync';
 
 const owner = '00000000-0000-4000-8000-000000000001';
@@ -58,7 +60,7 @@ async function fixture(ctx: TestContext) {
     assert.equal(res.status, 200);
     return (await res.json() as { id: string }).id;
   }
-  return { fetch, create, storage, sqlite, key: crypto.randomUUID() };
+  return { fetch, create, storage, sqlite, env, key: crypto.randomUUID() };
 }
 
 test('concurrent revision changes stay distinct even when the server clock moves backwards', async (ctx) => {
@@ -117,7 +119,7 @@ test('manual sync bypasses matching browser and Worker caches and never reports 
   assert.deepEqual(cached, refreshed);
 });
 
-async function webVault(ctx: TestContext) {
+async function webVault(ctx: TestContext, intercept?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
   const f = await fixture(ctx);
   const id = await f.create('Initial');
   const folderId = crypto.randomUUID();
@@ -125,20 +127,20 @@ async function webVault(ctx: TestContext) {
   let offline = false;
   const fetch = async (path: string, init?: RequestInit) => {
     if (offline && path === '/api/sync') throw new Error('offline');
-    return f.fetch(path, init);
+    return intercept?.(path, init) ?? f.fetch(path, init);
   };
   let snapshot = await loadVaultCoreSyncSnapshot(fetch, f.key);
   const notices: string[] = [];
   const refetch = async () => {
     snapshot = await loadVaultCoreSyncSnapshot(fetch, f.key);
-    return { data: snapshot };
+    return { data: snapshot.ciphers };
   };
   let actions!: ReturnType<typeof useVaultSendActions>;
   function Probe() {
     actions = useVaultSendActions({
       authedFetch: fetch, importAuthedFetch: fetch, session, profile: null, defaultKdfIterations: 600000,
       encryptedCiphers: snapshot.ciphers, encryptedFolders: snapshot.folders,
-      refetchCiphers: refetch, refetchFolders: refetch,
+      refetchCiphers: refetch, refetchFolders: async () => { await refetch(); return { data: snapshot.folders }; },
       syncVaultFromServer: async () => { snapshot = await loadVaultCoreSyncSnapshot(fetch, f.key, { force: true }); },
       onNotify: (type: string) => { notices.push(type); },
       patchEncryptedCiphers: (update) => {
@@ -164,6 +166,209 @@ async function webVault(ctx: TestContext) {
   });
   return { ...f, actions, notices, id, folderId, snapshot: () => snapshot, setOffline(value: boolean) { offline = value; } };
 }
+
+async function attachmentVault(ctx: TestContext) {
+  const targets: string[] = [];
+  const faults = { metadata: 0, upload: 0, loseResponse: false, loseMetadata: false, refresh: false, conflict: false };
+  const authedFetch = createAuthedFetch(() => session, () => {});
+  const f = await webVault(ctx, (path, init) => {
+    if (path.endsWith('/attachment/v2')) return authedFetch(path, init);
+    if (faults.refresh && /^\/api\/ciphers\/[^/]+$/.test(path)) return new Response(null, { status: 503 });
+  });
+  const blobs = new Map<string, ArrayBuffer>();
+  Object.assign(f.env, {
+    JWT_SECRET: crypto.randomUUID(),
+    ATTACHMENTS: {
+      get: async (key: string) => {
+        const bytes = blobs.get(key);
+        return bytes ? { size: bytes.byteLength, body: new Response(bytes).body } : null;
+      },
+      put: async (key: string, body: ReadableStream) => { blobs.set(key, await new Response(body).arrayBuffer()); },
+      delete: async (key: string) => { blobs.delete(key); },
+    },
+  });
+  ctx.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const { pathname } = new URL(url, 'https://vault.example.test');
+    const target = pathname.match(/^\/api\/ciphers\/([^/]+)\/attachment\/v2$/);
+    if (target) {
+      targets.push(target[1]);
+      if (faults.metadata === targets.length) return new Response(null, { status: 503 });
+      const result = await f.fetch(pathname, init);
+      if (faults.loseMetadata) {
+        faults.loseMetadata = false;
+        throw new Error('Lost attachment metadata response');
+      }
+      return result;
+    }
+    const download = pathname.match(/^\/api\/attachments\/([^/]+)\/([^/]+)$/);
+    if (download) return handlePublicDownloadAttachment(new Request(url), f.env, download[1], download[2]);
+    if (faults.conflict) return new Response(null, { status: 409 });
+    if (faults.upload === targets.length) {
+      faults.upload = 0;
+      throw new Error('Network error');
+    }
+    const result = await f.fetch(pathname, init);
+    if (faults.loseResponse) {
+      faults.loseResponse = false;
+      throw new Error('Lost upload response');
+    }
+    return result;
+  });
+  return { ...f, targets, faults, blobs };
+}
+
+function immediateRetryTimers(ctx: TestContext) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { setTimeout: (fn: () => void) => fn() } });
+  ctx.after(() => {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+}
+
+test('a lost attachment metadata response is reconciled without replaying the POST', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  immediateRetryTimers(ctx);
+  f.faults.loseMetadata = true;
+  const pending = await f.actions.createVaultItem({ ...createEmptyDraft(1), name: 'Saved' }, [new File(['a'], 'first')]);
+  assert.ok(pending);
+  assert.deepEqual(f.targets, [pending.cipherId]);
+  assert.equal(f.blobs.size, 0);
+  assert.equal(await f.actions.retryVaultAttachments(pending), undefined);
+  assert.equal(f.blobs.size, 1);
+  assert.deepEqual(f.targets, [pending.cipherId]);
+  assert.equal((await f.storage.getAttachmentsByCipher(pending.cipherId)).length, 1);
+});
+
+test('the authenticated fetch still retries transient read failures and refreshes stale tokens', async (ctx) => {
+  immediateRetryTimers(ctx);
+  let nextSession = { ...session, refreshToken: 'fixture' };
+  const auth = createAuthedFetch(() => nextSession, () => {});
+  const attempts: string[] = [];
+  ctx.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    attempts.push(new Headers(init.headers).get('Authorization')!);
+    if (attempts.length === 1) return new Response(null, { status: 503 });
+    if (attempts.length === 3) {
+      nextSession = { ...nextSession, accessToken: 'refreshed' };
+      return new Response(null, { status: 401 });
+    }
+    return new Response(null, { status: 200 });
+  });
+  assert.equal((await auth('/api/sync')).status, 200);
+  assert.equal((await auth('/api/ciphers/abc/attachment/v2', { method: 'POST' })).status, 200);
+  assert.deepEqual(attempts, ['Bearer fixture', 'Bearer fixture', 'Bearer fixture', 'Bearer refreshed']);
+});
+
+test('ZIP imports never upload an orphan or ambiguous attachment to an unrelated item', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  const items = ['A', 'B', 'duplicate', 'duplicate'].map((id) => ({ type: 1, id, name: id }));
+  const zip = buildBitwardenZipBytes(JSON.stringify({ items }), ['missing', 'duplicate', 'B'].map((cipherId) => ({
+    cipherId, fileName: cipherId, bytes: new Uint8Array([1]),
+  })));
+  const { jsonText, attachments } = await readBitwardenZipPayload(new File([Uint8Array.from(zip)], 'data.zip'), '');
+  const summary = await f.actions.importVault(normalizeBitwardenImport(JSON.parse(jsonText)), { folderMode: 'none', targetFolderId: null }, attachments);
+  assert.deepEqual(summary.failedAttachments.map((x) => x.fileName).sort(), ['duplicate', 'missing']);
+  assert.equal(summary.importedAttachmentCount, 1);
+  assert.equal(f.targets.length, 1);
+  const target = await f.storage.getCipher(f.targets[0]);
+  assert.equal(await decryptStr(target!.name, enc, mac), 'B');
+});
+
+test('encrypted imports accept explicit index zero but reject conflicting or missing attachment references', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  const summary = await f.actions.importEncryptedRaw({
+    ciphers: [{ id: 'A', type: 1, name: await encrypt('A') }, { id: 'B', type: 1, name: await encrypt('B') }],
+    folders: [], folderRelationships: [],
+  }, { folderMode: 'none', targetFolderId: null }, parseNodeWardenAttachmentArray([
+    { fileName: 'no-map', cipherIndex: null },
+    { fileName: 'empty', cipherIndex: '' },
+    { fileName: 'false', cipherIndex: false },
+    { fileName: 'unmatched-id', cipherId: 'missing', cipherIndex: 0 },
+    { fileName: 'conflict', cipherId: 'B', cipherIndex: 0 },
+    { fileName: 'index-only', cipherIndex: 0 },
+    { fileName: 'both-match', cipherId: 'B', cipherIndex: '1' },
+  ].map((file) => ({ ...file, data: 'AQ==' }))));
+  assert.deepEqual(summary.failedAttachments.map((x) => x.fileName), ['no-map', 'empty', 'false', 'unmatched-id', 'conflict']);
+  assert.equal(summary.importedAttachmentCount, 2);
+  assert.deepEqual(await Promise.all(f.targets.map(async (id) => decryptStr((await f.storage.getCipher(id))!.name, enc, mac))), ['A', 'B']);
+});
+
+test('retry after partial creation uploads only failed files to the saved item, even after another failure', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  immediateRetryTimers(ctx);
+  f.faults.metadata = 2;
+  const files = ['one', 'two', 'three'].map((name) => new File([name], name));
+  const pending = await f.actions.createVaultItem({ ...createEmptyDraft(1), name: 'Saved' }, files);
+  assert.ok(pending);
+  assert.deepEqual(pending.failed.map(({ file }) => file.name), ['two']);
+  assert.equal(f.blobs.size, 2);
+  assert.equal(f.snapshot().ciphers.find((c) => c.id === pending.cipherId)?.attachments?.length, 2);
+  f.faults.upload = 4;
+  const again = await f.actions.retryVaultAttachments(pending);
+  assert.ok(again);
+  assert.deepEqual(again.failed.map(({ file }) => file.name), ['two']);
+  assert.equal(await f.actions.retryVaultAttachments(again), undefined);
+  assert.deepEqual(f.targets, Array(4).fill(pending.cipherId));
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS count FROM ciphers').get()!.count, 2);
+  assert.equal(f.blobs.size, 3);
+  const attachments = await f.storage.getAttachmentsByCipher(pending.cipherId);
+  assert.deepEqual((await Promise.all(attachments.map((a) => decryptStr(a.fileName, enc, mac)))).sort(), ['one', 'three', 'two']);
+});
+
+test('a lost upload response never deletes or duplicates the committed attachment', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  f.faults.loseResponse = true;
+  const pending = await f.actions.createVaultItem({ ...createEmptyDraft(1), name: 'Saved' }, [new File(['a'], 'first')]);
+  assert.ok(pending);
+  const stored = [...f.blobs.keys()];
+  assert.equal(stored.length, 1);
+  const mismatch = await f.actions.retryVaultAttachments({
+    ...pending, failed: [{ ...pending.failed[0], file: new File(['b'], 'first') }],
+  });
+  assert.ok(mismatch, 'the existing file must match the actual bytes, not only the name and size');
+  assert.equal(await f.actions.retryVaultAttachments(pending), undefined);
+  assert.deepEqual([...f.blobs.keys()], stored);
+  assert.deepEqual(f.targets, [pending.cipherId]);
+  assert.equal((await f.storage.getAttachmentsByCipher(pending.cipherId)).length, 1);
+});
+
+test('a conflicting upload remains pending until the attachment bytes are confirmed', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  f.faults.conflict = true;
+  const pending = await f.actions.createVaultItem({ ...createEmptyDraft(1), name: 'Saved' }, [new File(['a'], 'first')]);
+  assert.ok(pending);
+  const retry = await f.actions.retryVaultAttachments(pending);
+  assert.ok(retry);
+  assert.equal(f.blobs.size, 0);
+  f.faults.conflict = false;
+  assert.equal(await f.actions.retryVaultAttachments(retry), undefined);
+  assert.equal(f.blobs.size, 1);
+  assert.deepEqual(f.targets, [pending.cipherId]);
+});
+
+test('retry leaves the queue intact when the saved item is unavailable or trashed', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  f.faults.metadata = 1;
+  const pending = await f.actions.createVaultItem({ ...createEmptyDraft(1), name: 'Saved' }, [new File(['a'], 'first')]);
+  assert.ok(pending);
+  f.faults.refresh = true;
+  assert.equal(await f.actions.retryVaultAttachments(pending), pending);
+  f.faults.refresh = false;
+  await f.fetch(`/api/ciphers/${pending.cipherId}/delete`, { method: 'PUT' });
+  assert.equal(await f.actions.retryVaultAttachments(pending), pending);
+  assert.deepEqual(f.targets, [pending.cipherId]);
+  assert.equal(f.blobs.size, 0);
+});
+
+test('a failed refresh after the last upload retains the saved item without retrying the create', async (ctx) => {
+  const f = await attachmentVault(ctx);
+  f.faults.refresh = true;
+  const result = await f.actions.createVaultItem({ ...createEmptyDraft(1), name: 'Saved' }, [new File(['a'], 'first')]);
+  assert.equal(result, undefined);
+  assert.equal(f.blobs.size, 1);
+  assert.ok(f.snapshot().ciphers.some((c) => c.id === f.targets[0]));
+  assert.deepEqual(f.notices, ['warning']);
+});
 
 test('bulk move reconciles the new item revision and missed remote items before the next edit', async (ctx) => {
   const f = await webVault(ctx);

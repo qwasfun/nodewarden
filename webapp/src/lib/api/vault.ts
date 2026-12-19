@@ -140,6 +140,12 @@ export interface ImportedCipherMapEntry {
   id: string;
 }
 
+export function parseImportCipherIndex(raw: unknown): number | null {
+  // Preserve decimal strings without coercing null, empty text or false to item zero.
+  const index = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+  return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? index : null;
+}
+
 const IMPORT_ITEM_LIMIT = 5000;
 
 export async function importCiphers(
@@ -169,9 +175,9 @@ export async function importCiphers(
 
   const responses: ImportedCipherMapEntry[] = [];
   for (const row of body.cipherMap) {
-    const index = Number(row?.index);
+    const index = parseImportCipherIndex(row?.index);
     const id = String(row?.id || '').trim();
-    if (!Number.isFinite(index) || !id) continue;
+    if (index === null || index >= payload.ciphers.length || !id) continue;
     const sourceRaw = String(row?.sourceId || '').trim();
     responses.push({
       index,
@@ -224,13 +230,40 @@ function looksLikeCipherString(value: unknown): boolean {
   return /^\d+\.[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+(?:\|[A-Za-z0-9+/=]+)?$/.test(String(value || '').trim());
 }
 
+// A lost response can leave metadata alone or a completely committed attachment.
+async function resumeCipherAttachment(
+  authedFetch: AuthedFetch,
+  session: SessionState,
+  cipherId: string,
+  attachmentId: string,
+  wrappedKey: string,
+  itemKeys: { enc: Uint8Array; mac: Uint8Array },
+  file: File,
+  onProgress?: (percent: number | null) => void
+): Promise<void> {
+  const info = await getAttachmentDownloadInfo(authedFetch, cipherId, attachmentId);
+  if (info.key !== wrappedKey || info.id !== attachmentId) throw new Error(t('txt_item_changed_elsewhere'));
+  const key = await decryptBw(wrappedKey, itemKeys.enc, itemKeys.mac);
+  const stored = await fetch(info.url, { cache: 'no-store' });
+  if (!stored.ok && stored.status !== 404) throw new Error(t('txt_upload_attachment_failed'));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (stored.ok) {
+    const plain = await decryptBwFileData(new Uint8Array(await stored.arrayBuffer()), key.slice(0, 32), key.slice(32, 64));
+    if (!sameBytes(plain, bytes)) throw new Error(t('txt_item_changed_elsewhere'));
+    return;
+  }
+  const encrypted = await encryptBwFileData(bytes, key.slice(0, 32), key.slice(32, 64));
+  await putAttachmentBlob(session, cipherId, attachmentId, encrypted, t('txt_upload_attachment_failed'), onProgress);
+}
+
 export async function uploadCipherAttachment(
   authedFetch: AuthedFetch,
   session: SessionState,
   cipherId: string,
   file: File,
   cipherForKey?: Cipher | null,
-  onProgress?: (percent: number | null) => void
+  onProgress?: (percent: number | null) => void,
+  attempt?: { wrappedKey?: string }
 ): Promise<void> {
   if (!session.symEncKey || !session.symMacKey) throw new Error('Vault key unavailable');
   const id = String(cipherId || '').trim();
@@ -241,6 +274,16 @@ export async function uploadCipherAttachment(
   const userMac = base64ToBytes(session.symMacKey);
   const itemKeys = await getCipherKeys(cipherForKey || null, userEnc, userMac);
 
+  // Match the unique encrypted key generated for this upload, never just the name or size.
+  if (attempt?.wrappedKey) {
+    const matches = (cipherForKey?.attachments ?? []).filter((attachment) => attachment.key === attempt.wrappedKey);
+    if (matches.length > 1) throw new Error(t('txt_item_changed_elsewhere'));
+    if (matches.length) {
+      if (!matches[0].id) throw new Error(t('txt_upload_attachment_failed'));
+      return resumeCipherAttachment(authedFetch, session, id, matches[0].id, attempt.wrappedKey, itemKeys, file, onProgress);
+    }
+  }
+
   const encryptedFileName = await encryptTextValue(file.name, itemKeys.enc, itemKeys.mac);
   if (!encryptedFileName) throw new Error('Invalid attachment name');
 
@@ -249,6 +292,7 @@ export async function uploadCipherAttachment(
   const fileBytes = new Uint8Array(await file.arrayBuffer());
   const encryptedBytes = await encryptBwFileData(fileBytes, attachmentRawKey.slice(0, 32), attachmentRawKey.slice(32, 64));
 
+  if (attempt) attempt.wrappedKey = attachmentWrappedKey;
   const metaResp = await authedFetch(`/api/ciphers/${encodeURIComponent(id)}/attachment/v2`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -282,10 +326,9 @@ export async function uploadCipherAttachment(
     onProgress,
   });
   if (!uploadResp.ok) {
-    try {
-      await authedFetch(`/api/ciphers/${encodeURIComponent(id)}/attachment/${encodeURIComponent(attachmentId)}`, { method: 'DELETE' });
-    } catch {
-      // ignore rollback failure
+    // A transient failure may be a lost acknowledgement of a successful write.
+    if (!attempt || uploadResp.status === 400 || uploadResp.status === 413) {
+      await deleteCipherAttachment(authedFetch, id, attachmentId).catch(() => {});
     }
     throw new Error(await parseErrorMessage(uploadResp, 'Upload attachment failed'));
   }
@@ -378,12 +421,13 @@ interface AttachmentDecryptCandidate {
   rawAttachmentKey: Uint8Array | null;
 }
 
-async function uploadRepairedAttachmentBlob(
-  authedFetch: AuthedFetch,
+async function putAttachmentBlob(
   session: SessionState,
   cipherId: string,
   attachmentId: string,
-  encryptedBytes: Uint8Array
+  encryptedBytes: Uint8Array,
+  fallback: string,
+  onProgress?: (percent: number | null) => void
 ): Promise<void> {
   if (!session.accessToken) throw new Error('Unauthorized');
   const payload = new ArrayBuffer(encryptedBytes.byteLength);
@@ -393,8 +437,9 @@ async function uploadRepairedAttachmentBlob(
     method: 'PUT',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: payload,
+    onProgress,
   });
-  if (!resp.ok) throw new Error(await parseErrorMessage(resp, 'Repair attachment upload failed'));
+  if (!resp.ok) throw new Error(await parseErrorMessage(resp, fallback));
 }
 
 export async function downloadCipherAttachmentDecrypted(
@@ -478,7 +523,7 @@ export async function downloadCipherAttachmentDecrypted(
       metadata.key = null;
     } else if (usedCandidate.mode === 'legacy-user') {
       const repairedBytes = await encryptBwFileData(plainBytes, itemKeys.enc, itemKeys.mac);
-      await uploadRepairedAttachmentBlob(authedFetch, session, cid, aid, repairedBytes);
+      await putAttachmentBlob(session, cid, aid, repairedBytes, 'Repair attachment upload failed');
       metadata.key = null;
     }
 
