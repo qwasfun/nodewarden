@@ -33,6 +33,7 @@ import {
   type VaultSortMode,
 } from '@/components/vault/vault-page-helpers';
 import { calcTotpNow, type TotpCodeResult } from '@/lib/crypto';
+import { looksLikeCipherString } from '@/lib/app-support';
 import { computeSshFingerprint, generateDefaultSshKeyMaterial } from '@/lib/ssh';
 import { ChevronLeft } from 'lucide-preact';
 import type { Cipher, CustomFieldType, Folder, PendingAttachmentUploads, VaultDraft, VaultDraftField } from '@/lib/types';
@@ -72,6 +73,46 @@ interface VaultPageProps {
   mobileSidebarToggleKey: number;
 }
 
+function searchValue(decoded?: string, raw?: string | null): string {
+  return decoded ?? (raw && !looksLikeCipherString(raw) ? raw : '');
+}
+
+function cipherSearchText(cipher: Cipher, firstUri: string): string {
+  const id = String(cipher.id || '').trim();
+  const login = cipher.login;
+  // Keep this allowlist narrow. Never index whole decrypted objects or linked field values.
+  const parts = [
+    id,
+    id.replace(/-/g, ''),
+    searchValue(cipher.decName, cipher.name),
+    login?.decUsername,
+    cipher.bankAccount?.decBankName,
+    cipher.bankAccount?.decNameOnAccount,
+    cipher.bankAccount?.decAccountNumber,
+    cipher.driversLicense?.decLicenseNumber,
+    cipher.driversLicense?.decFirstName,
+    cipher.driversLicense?.decLastName,
+    cipher.passport?.decPassportNumber,
+    cipher.passport?.decGivenName,
+    cipher.passport?.decSurname,
+  ];
+  if (Number(cipher.reprompt) === 1) {
+    // Preserve existing summary search without exposing more details behind a master-password prompt.
+    if (!looksLikeCipherString(firstUri)) parts.push(firstUri);
+  } else {
+    parts.push(cipher.decNotes, login?.decUri);
+    for (const uri of login?.uris || []) {
+      parts.push(searchValue(uri.decUri, uri.uri));
+    }
+    for (const field of cipher.fields || []) {
+      const type = String(field.type ?? 0).trim().toLowerCase();
+      if ((type === '0' || type === 'text') && field.linkedId == null) {
+        parts.push(field.decName, field.decValue);
+      }
+    }
+  }
+  return parts.filter(Boolean).join('\n').toLowerCase();
+}
 
 export default function VaultPage(props: VaultPageProps) {
   const getInitialIsMobileLayout = () =>
@@ -302,6 +343,7 @@ export default function VaultPage(props: VaultPageProps) {
     void recalculateSshFingerprint(draft.sshPublicKey);
   }, [isEditing, draft?.id, draft?.type]);
 
+  const searchActive = searchQuery.length > 0;
   const cipherMetaById = useMemo(() => {
     const meta = new Map<string, {
       name: string;
@@ -313,23 +355,10 @@ export default function VaultPage(props: VaultPageProps) {
     }>();
     for (const cipher of props.ciphers) {
       const name = String(cipher.decName || cipher.name || '');
-      const username = String(cipher.login?.decUsername || '');
       const uri = firstCipherUri(cipher);
-      const typedText = [
-        cipher.bankAccount?.decBankName,
-        cipher.bankAccount?.decNameOnAccount,
-        cipher.bankAccount?.decAccountNumber,
-        cipher.driversLicense?.decLicenseNumber,
-        cipher.driversLicense?.decFirstName,
-        cipher.driversLicense?.decLastName,
-        cipher.passport?.decPassportNumber,
-        cipher.passport?.decGivenName,
-        cipher.passport?.decSurname,
-      ].filter(Boolean).join('\n');
-      const cipherId = String(cipher.id || '').trim();
       meta.set(cipher.id, {
         name,
-        searchText: `${cipherId}\n${cipherId.replace(/-/g, '')}\n${name}\n${username}\n${uri}\n${typedText}`.toLowerCase(),
+        searchText: searchActive ? cipherSearchText(cipher, uri) : '',
         firstUri: uri,
         typeKey: cipherTypeKey(Number(cipher.type || 1)),
         sortTime: sortTimeValue(cipher),
@@ -337,7 +366,7 @@ export default function VaultPage(props: VaultPageProps) {
       });
     }
     return meta;
-  }, [props.ciphers]);
+  }, [props.ciphers, searchActive]);
 
   const cipherById = useMemo(() => {
     const map = new Map<string, Cipher>();
@@ -397,6 +426,7 @@ export default function VaultPage(props: VaultPageProps) {
   }, [props.ciphers, duplicateSignatureInfo]);
 
   const filteredCiphers = useMemo(() => {
+    const words = searchQuery ? [...new Set(searchQuery.split(/\s+/))] : [];
     const next = props.ciphers.filter((cipher) => {
       const meta = cipherMetaById.get(cipher.id);
       if (sidebarFilter.kind === 'trash') {
@@ -421,8 +451,10 @@ export default function VaultPage(props: VaultPageProps) {
           }
         }
       }
-      if (!searchQuery) return true;
-      return !!meta?.searchText.includes(searchQuery);
+      for (const word of words) {
+        if (!meta?.searchText.includes(word)) return false;
+      }
+      return true;
     });
 
     // Pre-compute group min name for duplicates group ordering

@@ -1051,13 +1051,7 @@ async function buildCipherPayload(
   if (type === 1) {
     const passwordChanged = String(cipher?.login?.decPassword || '') !== String(draft.loginPassword || '');
     const storedPasskeys = cipher?.login?.fido2Credentials;
-    const existingLogin =
-      cipher?.login && typeof cipher.login === 'object'
-        ? { ...(cipher.login as Record<string, unknown>) }
-        : {};
-    delete existingLogin.decUsername;
-    delete existingLogin.decPassword;
-    delete existingLogin.decTotp;
+    const existingLogin = stripDecodedObjectFields(cipher?.login);
     payload.login = {
       ...existingLogin,
       username: await encryptTextValue(draft.loginUsername, keys.enc, keys.mac),

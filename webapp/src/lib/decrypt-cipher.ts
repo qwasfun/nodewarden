@@ -99,6 +99,10 @@ export async function decryptSingleCipher(
       decUsername: await decField(cipher.login.username || ''),
       decPassword: await decField(cipher.login.password || ''),
       decTotp: await decField(cipher.login.totp || ''),
+      // The legacy singular URI is search-only. Edits preserve its original encrypted bytes.
+      decUri: cipher.login.uri
+        ? await decryptCipherField(cipher.login.uri, itemEnc, itemMac, userEnc, userMac, canFallbackToUserKey)
+        : undefined,
       uris: await Promise.all(
         (cipher.login.uris || []).map(async (uri) => ({
           ...uri,

@@ -81,6 +81,7 @@ export interface CipherLogin {
   decUsername?: string;
   decPassword?: string;
   decTotp?: string;
+  decUri?: string;
   [key: string]: unknown;
 }
 

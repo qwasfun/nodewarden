@@ -1,3 +1,5 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import type { Cipher } from '@/lib/types';
 
 const PWNED_PASSWORDS_RANGE_URL = 'https://api.pwnedpasswords.com/range/';
@@ -14,6 +16,8 @@ export interface PasswordBreachResult {
 export interface PasswordSecurityItem {
   cipherId: string;
   exposedCount: number | null;
+  pending: boolean;
+  unavailable: boolean;
   reusedCount: number;
   weak: boolean;
 }
@@ -25,13 +29,13 @@ export interface PasswordSecurityReport {
   reusedCount: number;
   weakCount: number;
   unavailableCount: number;
+  pendingCount: number;
   items: PasswordSecurityItem[];
 }
 
-type Candidate = {
+export type PasswordCandidate = {
   cipherId: string;
-  name: string;
-  hash: string;
+  group: string;
   weak: boolean;
 };
 
@@ -136,7 +140,7 @@ export function isWeakPassword(password: string, username: string = ''): boolean
   return password.length < 14 && classes < 3;
 }
 
-function isEligibleCipher(cipher: Cipher): boolean {
+export function isEligibleCipher(cipher: Cipher): boolean {
   return Number(cipher.type) === 1 && !cipher.deletedDate && !(cipher as { deletedAt?: string | null }).deletedAt && !!cipher.login?.decPassword;
 }
 
@@ -161,6 +165,79 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+// A random key per unlocked session makes the in-memory equality tags local to
+// this cache. Neither plaintext nor the breach service's hash is kept in it.
+export function passwordCandidates(ciphers: Cipher[], key: Uint8Array): PasswordCandidate[] {
+  const encoder = new TextEncoder();
+  return ciphers.filter(isEligibleCipher).map((cipher) => {
+    const password = cipher.login!.decPassword!;
+    return {
+      cipherId: cipher.id,
+      group: bytesToHex(hmac(sha256, key, encoder.encode(password))),
+      weak: isWeakPassword(password, cipher.login?.decUsername),
+    };
+  });
+}
+
+export function passwordReport(
+  candidates: PasswordCandidate[],
+  results: ReadonlyMap<string, PasswordBreachResult>,
+): PasswordSecurityReport {
+  const frequency = new Map<string, number>();
+  for (const { group } of candidates) frequency.set(group, (frequency.get(group) || 0) + 1);
+  const entries = candidates.map(({ cipherId, group, weak }) => ({
+    cipherId, weak,
+    exposedCount: results.get(group)?.count ?? null,
+    pending: !results.has(group),
+    unavailable: results.get(group)?.available === false,
+    reusedCount: frequency.get(group)!,
+  }));
+  const pendingCount = entries.filter((item) => item.pending).length;
+  const unavailableCount = entries.filter((item) => item.unavailable).length;
+  const items = entries.filter((item) => item.exposedCount !== 0 || item.reusedCount > 1 || item.weak)
+    .sort((a, b) => (Number(b.exposedCount || 0) - Number(a.exposedCount || 0)) || (b.reusedCount - a.reusedCount) || Number(b.weak) - Number(a.weak) || a.cipherId.localeCompare(b.cipherId));
+
+  return {
+    eligibleCount: entries.length,
+    checkedCount: entries.length - pendingCount - unavailableCount,
+    exposedCount: entries.filter((item) => (item.exposedCount || 0) > 0).length,
+    reusedCount: entries.filter((item) => item.reusedCount > 1).length,
+    weakCount: entries.filter((item) => item.weak).length,
+    unavailableCount,
+    pendingCount,
+    items,
+  };
+}
+
+export async function checkPasswordGroups(
+  ciphers: Cipher[],
+  candidates: PasswordCandidate[],
+  onProgress?: (checked: number, total: number) => void,
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<Map<string, PasswordBreachResult>> {
+  throwIfAborted(signal);
+  const groups = new Map<string, { id: string; size: number }>();
+  for (const { group, cipherId } of candidates) {
+    const entry = groups.get(group);
+    if (entry) entry.size++;
+    else groups.set(group, { id: cipherId, size: 1 });
+  }
+  const byId = new Map(ciphers.map((cipher) => [cipher.id, cipher]));
+  const results = new Map<string, PasswordBreachResult>();
+  let checked = 0;
+  await mapWithConcurrency([...groups], MAX_CONCURRENT_BREACH_CHECKS, async ([group, entry]) => {
+    const password = byId.get(entry.id)!.login!.decPassword!;
+    const result = await checkPasswordLeaked(password, fetchImpl, signal);
+    throwIfAborted(signal);
+    results.set(group, result);
+    checked += entry.size;
+    onProgress?.(checked, candidates.length);
+  }, signal);
+  throwIfAborted(signal);
+  return results;
+}
+
 export async function inspectVaultPasswordSecurity(
   ciphers: Cipher[],
   onProgress?: (checked: number, total: number) => void,
@@ -168,62 +245,6 @@ export async function inspectVaultPasswordSecurity(
   signal?: AbortSignal,
 ): Promise<PasswordSecurityReport> {
   throwIfAborted(signal);
-  const eligible = ciphers.filter(isEligibleCipher);
-  const candidates: Candidate[] = await Promise.all(eligible.map(async (cipher) => {
-    throwIfAborted(signal);
-    const password = String(cipher.login?.decPassword || '');
-    const username = String(cipher.login?.decUsername || '');
-    return {
-      cipherId: cipher.id,
-      name: String(cipher.decName || cipher.name || ''),
-      hash: await sha1Password(password),
-      weak: isWeakPassword(password, username),
-    };
-  }));
-  const candidatesByHash = new Map<string, Candidate[]>();
-  for (const candidate of candidates) {
-    const group = candidatesByHash.get(candidate.hash) || [];
-    group.push(candidate);
-    candidatesByHash.set(candidate.hash, group);
-  }
-
-  const exposureByHash = new Map<string, PasswordBreachResult>();
-  let checked = 0;
-  await mapWithConcurrency([...candidatesByHash.keys()], MAX_CONCURRENT_BREACH_CHECKS, async (hash) => {
-    throwIfAborted(signal);
-    let result: PasswordBreachResult;
-    try {
-      result = { count: await checkPasswordHashLeaked(hash, fetchImpl, signal), available: true };
-    } catch (error) {
-      if (isAbortError(error) || signal?.aborted) throw error;
-      result = { count: null, available: false };
-    }
-    exposureByHash.set(hash, result);
-    checked += candidatesByHash.get(hash)?.length || 0;
-    onProgress?.(Math.min(checked, candidates.length), candidates.length);
-    return result;
-  }, signal);
-
-  throwIfAborted(signal);
-
-  const items = candidates.map((candidate) => {
-    const exposure = exposureByHash.get(candidate.hash) || { count: null, available: false };
-    return {
-      cipherId: candidate.cipherId,
-      exposedCount: exposure.count,
-      reusedCount: candidatesByHash.get(candidate.hash)?.length || 1,
-      weak: candidate.weak,
-    };
-  }).filter((item) => item.exposedCount === null || (item.exposedCount || 0) > 0 || item.reusedCount > 1 || item.weak)
-    .sort((a, b) => (Number(b.exposedCount || 0) - Number(a.exposedCount || 0)) || (b.reusedCount - a.reusedCount) || Number(b.weak) - Number(a.weak) || a.cipherId.localeCompare(b.cipherId));
-
-  return {
-    eligibleCount: candidates.length,
-    checkedCount: checked,
-    exposedCount: candidates.filter((candidate) => (exposureByHash.get(candidate.hash)?.count || 0) > 0).length,
-    reusedCount: candidates.filter((candidate) => (candidatesByHash.get(candidate.hash)?.length || 0) > 1).length,
-    weakCount: candidates.filter((candidate) => candidate.weak).length,
-    unavailableCount: candidates.filter((candidate) => exposureByHash.get(candidate.hash)?.count === null).length,
-    items,
-  };
+  const candidates = passwordCandidates(ciphers, crypto.getRandomValues(new Uint8Array(32)));
+  return passwordReport(candidates, await checkPasswordGroups(ciphers, candidates, onProgress, fetchImpl, signal));
 }
