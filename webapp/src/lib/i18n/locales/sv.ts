@@ -86,7 +86,7 @@ const sv: Record<string, string> = {
   "txt_demo_unlock_placeholder": "Demo: vilket lösenord som helst fungerar, även tomt",
   "txt_backup_export": "Exportera säkerhetskopia",
   "txt_backup_import": "Återställ",
-  "txt_backup_include_attachments": "Inkludera bilagor",
+  "txt_backup_include_attachments": "Inkludera bilagor och fil-Sends",
   "txt_backup_export_description": "Ladda ner en fullständig säkerhetskopia (ZIP) för manuellt förvar.",
   "txt_backup_import_description": "Ladda upp en tidigare exporterad säkerhetskopia (ZIP) och återställ den i denna instans.",
   "txt_backup_exporting": "Exporterar...",
@@ -310,6 +310,11 @@ const sv: Record<string, string> = {
   "txt_backup_error_another_backup_or_restore_running": "En annan säkerhetskopiering eller återställning körs redan.",
   "txt_backup_error_another_backup_running": "En annan säkerhetskopiering körs redan.",
   "txt_backup_error_archive_upload_failed": "Uppladdning av säkerhetskopia misslyckades.",
+  "txt_backup_error_archive_limit": "ZIP-filen överskrider återställningsgränsen på {size} MiB. Använd fjärrsäkerhetskopiering för att spara stora filer separat.",
+  "txt_backup_error_database_limit": "db.json överskrider återställningsgränsen på {size} MiB.",
+  "txt_backup_error_entry_limit": "ZIP-filen överskrider återställningsgränsen på {count} filer. Använd fjärrsäkerhetskopiering för att spara filerna separat.",
+  "txt_backup_error_blob_size_mismatch": "Storleken på en hämtad fil stämmer inte med säkerhetskopians manifest. Försök att säkerhetskopiera igen.",
+  "txt_backup_error_send_update_required": "Säkerhetskopian innehåller Send-filer. Uppdatera webbvalvet och försök exportera igen.",
   "txt_backup_error_archive_upload_verification_failed_attempts": "Uppladdningsverifiering av säkerhetskopia misslyckades efter {count} försök: {reason}",
   "txt_backup_error_attachment_blob_invalid": "Säkerhetskopians bilageblob är ogiltig.",
   "txt_backup_error_attachment_blob_required": "Säkerhetskopians bilageblob krävs.",
@@ -406,9 +411,9 @@ const sv: Record<string, string> = {
   "txt_backup_retention_count": "Behåll",
   "txt_backup_retention_count_suffix": "objekt",
   "txt_backup_retention_count_hint": "Lämna tomt för att behålla alla säkerhetskopior. Nya mål har 30 som standard.",
-  "txt_backup_destination_include_attachments": "Inkludera bilagor",
+  "txt_backup_destination_include_attachments": "Inkludera bilagor och fil-Sends",
   "txt_backup_include_attachments_help_button": "Hjälp för bilagesäkerhetskopiering",
-  "txt_backup_include_attachments_help": "Bilagor sparas inkrementellt i fjärrbilagemappen, så senare säkerhetskopior laddar vanligtvis bara upp nya filer. Att radera en bilaga lokalt tar inte bort tidigare fjärrkopior. Under återställningen läser NodeWarden de nödvändiga filerna från bilagemappen och hoppar över eventuella bilagor som inte längre är tillgängliga.",
+  "txt_backup_include_attachments_help": "Text-Sends ingår alltid. Aktivera alternativet för att säkerhetskopiera bilagor och fil-Sends inkrementellt i fjärrmappen attachments. Kopiorna där finns kvar efter lokal radering. Behåll mappen för återställning.",
   "txt_backup_enable_schedule": "Aktivera automatisk daglig säkerhetskopiering",
   "txt_backup_schedule_note": "Workern kontrollerar schemat var 5:e minut. Den startar vid vald tid i vald tidszon, upprepas sedan enligt valt timintervall och nollställs från denna starttid varje dag.",
   "txt_backup_schedule_disabled": "Inaktiverad",
@@ -445,7 +450,7 @@ const sv: Record<string, string> = {
   "txt_backup_no_file_selected": "Ingen säkerhetskopia vald",
   "txt_backup_selected_file_name": "Vald fil: {name}",
   "txt_backup_replace_confirm_title": "Ersätt aktuell instansdata",
-  "txt_backup_replace_confirm_message": "Den aktuella instansen innehåller redan data. Fortsätta återställningen och ersätta den aktuella instansdatan med den valda säkerhetskopian efter att verifieringen lyckats?",
+  "txt_backup_replace_confirm_message": "Efter verifiering ersätter säkerhetskopian instansens aktuella data. Återställning av Sends kan återaktivera gamla länkar eller göra nuvarande länkar ogiltiga. Fortsätta?",
   "txt_backup_clear_and_import": "Ersätt och Importera",
   "txt_backup_clear_and_restore": "Ersätt och Återställ",
   "txt_access_count": "Antal åtkomster",
@@ -1104,6 +1109,8 @@ const sv: Record<string, string> = {
   "txt_uri_match_starts_with": "Börjar med",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Användare",
+  "txt_vault_sync_failed": "Det gick inte att synkronisera valvet. Kontrollera anslutningen och försök igen.",
+  "txt_changes_saved_sync_failed": "Ändringarna har sparats, men valvet kunde inte synkroniseras. Försök synkronisera igen.",
   "txt_vault_synced": "Valvet synkroniserat",
   "txt_verification_code": "Verifieringskod",
   "txt_verify": "Verifiera",
@@ -1162,6 +1169,8 @@ const sv: Record<string, string> = {
   "txt_import_failed_attachments_title": "{count} bilaga/bilagor importerades inte:",
   "txt_import_attachment_target_not_found": "Matchande importerat objekt hittades inte.",
   "txt_upload_attachment_failed": "Uppladdning av bilaga misslyckades.",
+  "txt_item_saved_uploads_failed": "Objektet har sparats. Du kan försöka ladda upp de {count} bilagor som misslyckades igen.",
+  "txt_retry_failed_uploads": "Försök med misslyckade uppladdningar igen",
   "txt_import_file_password_required": "Vänligen ange fillösenord.",
   "txt_import_invalid_zip_password": "Ogiltigt ZIP-lösenord.",
   "txt_export_completed": "Export slutförd",
@@ -1204,6 +1213,7 @@ const sv: Record<string, string> = {
   "txt_invalid_encrypted_export": "Ogiltig krypterad exportfil.",
   "txt_export_belongs_to_another_account": "Denna krypterade export tillhör ett annat konto.",
   "txt_invalid_argon2id_params": "Ogiltiga Argon2id-parametrar i exportfilen.",
+  "txt_account_kdf_invalid": "Kontots inställningar för nyckelhärledning är ogiltiga eller stöds inte.",
   "txt_unsupported_kdf_type": "KdfType stöds inte: {type}",
   "txt_invalid_file_password": "Ogiltigt fillösenord.",
   "txt_failed_to_map_attachments": "Misslyckades med att mappa {count} bilaga/bilagor till importerade objekt.",
@@ -1460,7 +1470,9 @@ const sv: Record<string, string> = {
 };
 
 Object.assign(sv, {
-  "nav_password_security": "Lösenordssäkerhet", "txt_password_security": "Säkerhetskontroll för lösenord", "txt_password_security_privacy": "Lösenord kontrolleras lokalt. Endast ett anonymt hashprefix skickas till läckdatabasen när du startar kontrollen.", "txt_check_password_security": "Starta kontroll", "txt_checking_password_security": "Kontrollerar", "txt_recheck_password_security": "Kontrollera igen", "txt_password_security_ready": "Ditt valv är redo för en säkerhetskontroll.", "txt_password_security_no_login": "Det finns inga inloggningslösenord att kontrollera.", "txt_password_security_manual": "Kontrollen startar bara när du väljer den. Resultaten stannar på denna sida.", "txt_password_security_no_login_help": "Lägg till en inloggning med lösenord och återvänd sedan hit för att kontrollera den.", "txt_exposed_passwords": "Läckta", "txt_reused_passwords": "Återanvända", "txt_weak_passwords": "Svaga", "txt_passwords_checked": "Kontrollerade", "txt_password_security_unavailable": "{count} lösenordskontroller kunde inte nå läckdatabasen. De markeras inte som säkra.", "txt_password_security_not_checked": "Inte kontrollerad", "txt_password_exposed_count": "Hittades i {count} läckor", "txt_password_reused_count": "Användes {count} gånger", "txt_weak_password": "Svagt lösenord", "txt_no_password_risks": "Inga lösenordsrisker hittades", "txt_open_vault": "Öppna valv", "txt_check_password_breach": "Kontrollera läcka", "txt_password_not_found_in_breaches": "Hittades inte i läckdatabasen", "txt_password_security_check_failed": "Läckkontrollen kunde inte slutföras."
+  "nav_password_security": "Lösenordssäkerhet", "txt_password_security": "Säkerhetskontroll för lösenord", "txt_password_security_privacy": "Lösenord kontrolleras lokalt. Endast ett anonymt hashprefix skickas till läckdatabasen när du startar kontrollen.", "txt_check_password_security": "Starta kontroll", "txt_checking_password_security": "Kontrollerar", "txt_recheck_password_security": "Kontrollera alla igen", "txt_password_security_ready": "Ditt valv är redo för en säkerhetskontroll.", "txt_password_security_no_login": "Det finns inga inloggningslösenord att kontrollera.", "txt_password_security_manual": "Onlinekontrollen startar bara på din begäran. Resultat för oförändrade lösenord sparas tills du låser valvet, loggar ut eller laddar om sidan.",
+  "txt_password_security_pending": "Det återstår att kontrollera {count} lösenord mot dataläckor.",
+  "txt_password_security_scan_pending": "Kontrollera återstående lösenord", "txt_password_security_no_login_help": "Lägg till en inloggning med lösenord och återvänd sedan hit för att kontrollera den.", "txt_exposed_passwords": "Läckta", "txt_reused_passwords": "Återanvända", "txt_weak_passwords": "Svaga", "txt_passwords_checked": "Kontrollerade", "txt_password_security_unavailable": "{count} lösenordskontroller kunde inte nå läckdatabasen. De markeras inte som säkra.", "txt_password_security_not_checked": "Inte kontrollerad", "txt_password_exposed_count": "Hittades i {count} läckor", "txt_password_reused_count": "Användes {count} gånger", "txt_weak_password": "Svagt lösenord", "txt_no_password_risks": "Inga lösenordsrisker hittades", "txt_open_vault": "Öppna valv", "txt_check_password_breach": "Kontrollera läcka", "txt_password_not_found_in_breaches": "Hittades inte i läckdatabasen", "txt_password_security_check_failed": "Läckkontrollen kunde inte slutföras."
 });
 
 Object.assign(sv, { "txt_password_security_last_checked": "Senast kontrollerad: {value}" });

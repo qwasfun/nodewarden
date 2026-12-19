@@ -1,4 +1,5 @@
 import type { Env, User } from '../types';
+import { BackupLimitError } from '../../shared/backup-limits';
 import { errorResponse, jsonResponse } from '../utils/response';
 import {
   type BackupArchiveBundle,
@@ -6,6 +7,7 @@ import {
   buildBackupArchive,
   inspectBackupArchiveFileNameChecksum,
   isSafeBackupAttachmentBlobName,
+  isSafeBackupBlobName,
   parseBackupArchive,
   verifyBackupArchiveFileNameChecksum,
 } from '../services/backup-archive';
@@ -141,7 +143,7 @@ function ensureBackupBlobName(value: string): string {
   if (!normalized) {
     throw new Error('Backup attachment blob is required');
   }
-  if (!isSafeBackupAttachmentBlobName(normalized)) {
+  if (!isSafeBackupBlobName(normalized)) {
     throw new Error('Backup attachment blob is invalid');
   }
   return normalized;
@@ -167,18 +169,22 @@ const REMOTE_ATTACHMENT_SYNC_SUBREQUEST_RESERVE = 6;
 const REMOTE_ATTACHMENT_SYNC_MAX_WEB_DAV_BATCH_SIZE = 18;
 const REMOTE_ATTACHMENT_SYNC_MAX_S3_BATCH_SIZE = 40;
 const REMOTE_ATTACHMENT_RESTORE_BATCH_SIZE = 40;
+// The runner and importer both hold an extra ZIP copy during a batch transfer.
+// Download larger files individually to avoid accumulating multiple large Sends.
+const REMOTE_ATTACHMENT_RESTORE_BATCH_BYTES = 8 * 1024 * 1024;
 
 function countRemotePathSegments(value: string): number {
   return String(value || '').replace(/\\/g, '/').split('/').filter(Boolean).length;
 }
 
-function getRemoteAttachmentSyncBatchSize(destination: BackupDestinationRecord): number {
+function getRemoteAttachmentSyncBatchSize(destination: BackupDestinationRecord, includesSendFiles: boolean): number {
   if (destination.type === 's3') {
     return REMOTE_ATTACHMENT_SYNC_MAX_S3_BATCH_SIZE;
   }
 
   const remotePath = String((destination.destination as WebDavBackupDestination).remotePath || '');
-  const fixedWebDavDirectoryCalls = countRemotePathSegments(remotePath) + 1; // remotePath plus the shared "attachments" dir.
+  // WebDAV creates the shared attachments/ and optional attachments/sends/ directories once per batch.
+  const fixedWebDavDirectoryCalls = countRemotePathSegments(remotePath) + (includesSendFiles ? 2 : 1);
   const available = REMOTE_ATTACHMENT_SYNC_EXTERNAL_SUBREQUEST_LIMIT
     - REMOTE_ATTACHMENT_SYNC_SUBREQUEST_RESERVE
     - fixedWebDavDirectoryCalls;
@@ -251,7 +257,7 @@ async function saveRemoteAttachmentIndex(
 async function uploadRemoteAttachmentChunk(
   env: Env,
   destination: BackupDestinationRecord,
-  attachments: Array<{ blobName: string }>
+  attachments: Array<{ blobName: string; sizeBytes: number }>
 ): Promise<void> {
   if (!attachments.length) return;
   const id = env.BACKUP_TRANSFER_RUNNER.idFromName('remote-attachment-sync');
@@ -381,14 +387,19 @@ export async function executeConfiguredBackup(
     if (destination.includeAttachments) {
       await touchLease();
       const remoteAttachmentIndex = await loadRemoteAttachmentIndex(remoteSession);
-      const pendingAttachments = (archive.manifest.attachmentBlobs || [])
-        .filter((attachment) => remoteAttachmentIndex.get(attachment.blobName) !== attachment.sizeBytes);
-      const attachmentSyncBatchSize = getRemoteAttachmentSyncBatchSize(destination);
+      const pendingAttachments = [
+        ...(archive.manifest.attachmentBlobs || []),
+        ...(archive.manifest.sendFileBlobs || []),
+      ].filter((attachment) => remoteAttachmentIndex.get(attachment.blobName) !== attachment.sizeBytes);
+      const attachmentSyncBatchSize = getRemoteAttachmentSyncBatchSize(
+        destination,
+        pendingAttachments.some((item) => 'sendId' in item)
+      );
       for (let i = 0; i < pendingAttachments.length; i += attachmentSyncBatchSize) {
         await touchLease();
         const chunk = pendingAttachments
           .slice(i, i + attachmentSyncBatchSize)
-          .map((attachment) => ({ blobName: attachment.blobName }));
+          .map(({ blobName, sizeBytes }) => ({ blobName, sizeBytes }));
         await uploadRemoteAttachmentChunk(env, destination, chunk);
       }
       if (pendingAttachments.length) {
@@ -467,6 +478,8 @@ export async function executeConfiguredBackup(
       remotePath: upload.remotePath,
       fileName: archive.fileName,
       fileBytes: archive.bytes.byteLength,
+      sends: archive.manifest.tableCounts.sends ?? 0,
+      sendFiles: archive.manifest.sendFileBlobs?.length || 0,
       uploadVerificationAttempts: maxArchiveUploadAttempts,
       uploadVerificationMethod,
       prunedFileCount,
@@ -657,14 +670,26 @@ async function downloadRemoteAttachmentBatchViaDurableObject(
   return result;
 }
 
-function collectExternalRemoteAttachmentBlobNames(archiveBytes: Uint8Array): string[] {
+function planRemoteRestoreBatches(archiveBytes: Uint8Array): Map<string, string[]> {
   const parsed = parseBackupArchive(archiveBytes, { allowExternalAttachmentBlobs: true });
   const refs = new Map(
     (parsed.payload.manifest.attachmentBlobs || [])
       .map((item) => [`${String(item.cipherId || '').trim()}/${String(item.attachmentId || '').trim()}`, item])
   );
-  const names: string[] = [];
-  const seen = new Set<string>();
+  const batches = new Map<string, string[]>();
+  let current: string[] = [];
+  let remaining = REMOTE_ATTACHMENT_RESTORE_BATCH_BYTES;
+  function addFile(name: string, size: number) {
+    if (batches.has(name)) return;
+    if (!Number.isSafeInteger(size) || size < 0) size = REMOTE_ATTACHMENT_RESTORE_BATCH_BYTES;
+    if (current.length >= REMOTE_ATTACHMENT_RESTORE_BATCH_SIZE || size > remaining) {
+      current = [];
+      remaining = REMOTE_ATTACHMENT_RESTORE_BATCH_BYTES;
+    }
+    remaining -= size;
+    current.push(name);
+    batches.set(name, current);
+  }
 
   for (const row of parsed.payload.db.attachments || []) {
     const cipherId = String(row.cipher_id || '').trim();
@@ -674,13 +699,15 @@ function collectExternalRemoteAttachmentBlobNames(archiveBytes: Uint8Array): str
     const ref = refs.get(`${cipherId}/${attachmentId}`);
     const blobName = String(ref?.blobName || '').trim();
     if (!isSafeBackupAttachmentBlobName(blobName)) continue;
-    if (blobName && !seen.has(blobName)) {
-      seen.add(blobName);
-      names.push(blobName);
-    }
+    addFile(blobName, Number(row.size));
   }
 
-  return names;
+  // parseBackupArchive already matched each Send blob to its owning row.
+  for (const { blobName, sizeBytes } of parsed.payload.manifest.sendFileBlobs || []) {
+    if (!parsed.files[`${blobName}.bin`]) addFile(blobName, sizeBytes);
+  }
+
+  return batches;
 }
 
 function toImportStatusCode(message: string): number {
@@ -688,7 +715,8 @@ function toImportStatusCode(message: string): number {
   if (lower.includes('checksum')) return 400;
   if (lower.includes('invalid remote backup path') || lower.includes('please select a backup zip file')) return 409;
   if (lower.includes('invalid backup') || lower.includes('invalid json')) return 400;
-  if (lower.includes('fresh instance')) return 409;
+  if (lower.includes('fresh instance') || lower.includes('vault changed during backup restore')) return 409;
+  if (lower.includes('backup restore is already in progress') || lower.includes('existing attachment differs')) return 409;
   if (lower.includes('not configured') || lower.includes('kv')) return 409;
   return 500;
 }
@@ -711,7 +739,7 @@ export async function importAndAuditRemoteBackupFile(
   };
   const restoreFileName = remoteFile.fileName || remotePath.split('/').pop() || remotePath;
   await touchLease();
-  const externalAttachmentBlobNames = collectExternalRemoteAttachmentBlobNames(remoteFile.bytes);
+  const batches = planRemoteRestoreBatches(remoteFile.bytes);
   const externalAttachmentCache = new Map<string, Uint8Array | null>();
   const progress: BackupRestoreProgressReporter = async (event) => {
     await touchLease();
@@ -734,29 +762,29 @@ export async function importAndAuditRemoteBackupFile(
       loadAttachment: async (blobName) => {
         await touchLease();
         const normalized = String(blobName || '').trim();
-        if (!normalized) return null;
-        if (externalAttachmentCache.has(normalized)) {
-          return externalAttachmentCache.get(normalized) || null;
-        }
-
-        const start = Math.max(0, externalAttachmentBlobNames.indexOf(normalized));
-        const batchNames = externalAttachmentBlobNames
-          .slice(start, start + REMOTE_ATTACHMENT_RESTORE_BATCH_SIZE)
-          .filter((name) => !externalAttachmentCache.has(name));
-        if (!batchNames.includes(normalized)) {
-          batchNames.unshift(normalized);
-        }
-
-        try {
-          const batch = await downloadRemoteAttachmentBatchViaDurableObject(env, destination, batchNames);
-          for (const name of batchNames) {
-            externalAttachmentCache.set(name, batch.get(name) || null);
+        const batchNames = batches.get(normalized);
+        if (!batchNames) return null;
+        if (!externalAttachmentCache.has(normalized)) {
+          // Restore consumes the manifest in order, so only the current batch needs to stay in memory.
+          externalAttachmentCache.clear();
+          if (batchNames.length > 1) {
+            const batch = await downloadRemoteAttachmentBatchViaDurableObject(env, destination, batchNames).catch(() => null);
+            if (batch) {
+              for (const name of batchNames) externalAttachmentCache.set(name, batch.get(name) ?? null);
+            } else {
+              // If batch transfer is unavailable, fall back once per remaining file.
+              for (const name of batchNames) batches.set(name, [name]);
+            }
           }
-        } catch {
-          externalAttachmentCache.set(normalized, await downloadRemoteAttachmentViaDurableObject(env, destination, normalized).catch(() => null));
+          if (!externalAttachmentCache.has(normalized)) {
+            const bytes = await downloadRemoteAttachmentViaDurableObject(env, destination, normalized).catch(() => null);
+            externalAttachmentCache.set(normalized, bytes);
+          }
+          await touchLease();
         }
-        await touchLease();
-        return externalAttachmentCache.get(normalized) || null;
+        const bytes = externalAttachmentCache.get(normalized) ?? null;
+        externalAttachmentCache.delete(normalized);
+        return bytes;
       },
     },
     progress,
@@ -766,6 +794,8 @@ export async function importAndAuditRemoteBackupFile(
     users: result.result.imported.users,
     ciphers: result.result.imported.ciphers,
     attachments: result.result.imported.attachmentFiles,
+    sends: result.result.imported.sends,
+    sendFiles: result.result.imported.sendFiles,
     skippedAttachments: result.result.skipped.attachments,
     skippedReason: result.result.skipped.reason,
     replaceExisting,
@@ -851,6 +881,8 @@ async function runImportAndAudit(
     users: imported.result.imported.users,
     ciphers: imported.result.imported.ciphers,
     attachments: imported.result.imported.attachmentFiles,
+    sends: imported.result.imported.sends,
+    sendFiles: imported.result.imported.sendFiles,
     skippedAttachments: imported.result.skipped.attachments,
     skippedReason: imported.result.skipped.reason,
     replaceExisting,
@@ -1166,10 +1198,12 @@ export async function handleAdminExportBackup(request: Request, env: Env, actorU
 
   const storage = new StorageService(env.DB);
   const targetDeviceIdentifier = String(request.headers.get('X-NodeWarden-Acting-Device-Id') || '').trim() || null;
-  let body: { includeAttachments?: boolean; masterPasswordHash?: string } | null = null;
+  const updateRequired = 'This backup includes Send files. Update the Web Vault and retry the export.';
+  type ExportRequest = { includeAttachments?: boolean; masterPasswordHash?: string; supportsSendFileBlobs?: boolean };
+  let body: ExportRequest | null = null;
   try {
     if ((request.headers.get('Content-Type') || '').includes('application/json')) {
-      body = await request.json<{ includeAttachments?: boolean; masterPasswordHash?: string }>();
+      body = await request.json<ExportRequest>();
     }
   } catch {
     return errorResponse('Backup export payload is invalid', 400);
@@ -1201,8 +1235,14 @@ export async function handleAdminExportBackup(request: Request, env: Env, actorU
     };
     archive = await buildBackupArchive(env, new Date(), {
       includeAttachments: !!body?.includeAttachments,
+      localExport: true,
       progress,
     });
+    // Older cached clients only fetch attachmentBlobs, so the resulting ZIP
+    // would be missing every file referenced by sendFileBlobs.
+    if (archive.manifest.sendFileBlobs?.length && body?.supportsSendFileBlobs !== true) {
+      throw new Error(updateRequired);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Backup export failed';
     await notifyUserBackupProgress(
@@ -1221,13 +1261,16 @@ export async function handleAdminExportBackup(request: Request, env: Env, actorU
       },
       targetDeviceIdentifier
     );
-    return errorResponse(message, message.includes('blob missing') ? 409 : 500);
+    if (error instanceof BackupLimitError) return errorResponse(message, 413);
+    return errorResponse(message, message === updateRequired || message.includes('blob missing') ? 409 : 500);
   }
 
   await writeAuditLog(storage, actorUser.id, 'admin.backup.export', 'backup', null, {
     users: archive.manifest.tableCounts.users,
     ciphers: archive.manifest.tableCounts.ciphers,
     attachments: archive.manifest.tableCounts.attachments,
+    sends: archive.manifest.tableCounts.sends ?? 0,
+    sendFiles: archive.manifest.sendFileBlobs?.length || 0,
     compressedBytes: archive.bytes.byteLength,
     includesAttachments: archive.manifest.includes.attachments,
   }, request);

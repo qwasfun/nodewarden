@@ -1,5 +1,6 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import LoadingState from '@/components/LoadingState';
+import ConfirmDialog from '@/components/ConfirmDialog';
 import VaultDialogs from '@/components/vault/VaultDialogs';
 import VaultDetailView from '@/components/vault/VaultDetailView';
 import VaultEditor from '@/components/vault/VaultEditor';
@@ -32,9 +33,10 @@ import {
   type VaultSortMode,
 } from '@/components/vault/vault-page-helpers';
 import { calcTotpNow, type TotpCodeResult } from '@/lib/crypto';
+import { looksLikeCipherString } from '@/lib/app-support';
 import { computeSshFingerprint, generateDefaultSshKeyMaterial } from '@/lib/ssh';
 import { ChevronLeft } from 'lucide-preact';
-import type { Cipher, CustomFieldType, Folder, VaultDraft, VaultDraftField } from '@/lib/types';
+import type { Cipher, CustomFieldType, Folder, PendingAttachmentUploads, VaultDraft, VaultDraftField } from '@/lib/types';
 import { t } from '@/lib/i18n';
 
 interface VaultPageProps {
@@ -44,7 +46,8 @@ interface VaultPageProps {
   error: string;
   emailForReprompt: string;
   onRefresh: () => Promise<void>;
-  onCreate: (draft: VaultDraft, attachments?: File[]) => Promise<void>;
+  onCreate: (draft: VaultDraft, attachments?: File[]) => Promise<PendingAttachmentUploads | void>;
+  onRetryAttachments: (pending: PendingAttachmentUploads) => Promise<PendingAttachmentUploads | void>;
   onUpdate: (cipher: Cipher, draft: VaultDraft, options?: { addFiles?: File[]; removeAttachmentIds?: string[] }) => Promise<void>;
   onDelete: (cipher: Cipher) => Promise<void>;
   onArchive: (cipher: Cipher) => Promise<void>;
@@ -70,6 +73,46 @@ interface VaultPageProps {
   mobileSidebarToggleKey: number;
 }
 
+function searchValue(decoded?: string, raw?: string | null): string {
+  return decoded ?? (raw && !looksLikeCipherString(raw) ? raw : '');
+}
+
+function cipherSearchText(cipher: Cipher, firstUri: string): string {
+  const id = String(cipher.id || '').trim();
+  const login = cipher.login;
+  // Keep this allowlist narrow. Never index whole decrypted objects or linked field values.
+  const parts = [
+    id,
+    id.replace(/-/g, ''),
+    searchValue(cipher.decName, cipher.name),
+    login?.decUsername,
+    cipher.bankAccount?.decBankName,
+    cipher.bankAccount?.decNameOnAccount,
+    cipher.bankAccount?.decAccountNumber,
+    cipher.driversLicense?.decLicenseNumber,
+    cipher.driversLicense?.decFirstName,
+    cipher.driversLicense?.decLastName,
+    cipher.passport?.decPassportNumber,
+    cipher.passport?.decGivenName,
+    cipher.passport?.decSurname,
+  ];
+  if (Number(cipher.reprompt) === 1) {
+    // Preserve existing summary search without exposing more details behind a master-password prompt.
+    if (!looksLikeCipherString(firstUri)) parts.push(firstUri);
+  } else {
+    parts.push(cipher.decNotes, login?.decUri);
+    for (const uri of login?.uris || []) {
+      parts.push(searchValue(uri.decUri, uri.uri));
+    }
+    for (const field of cipher.fields || []) {
+      const type = String(field.type ?? 0).trim().toLowerCase();
+      if ((type === '0' || type === 'text') && field.linkedId == null) {
+        parts.push(field.decName, field.decValue);
+      }
+    }
+  }
+  return parts.filter(Boolean).join('\n').toLowerCase();
+}
 
 export default function VaultPage(props: VaultPageProps) {
   const getInitialIsMobileLayout = () =>
@@ -113,6 +156,7 @@ export default function VaultPage(props: VaultPageProps) {
   const [totpLive, setTotpLive] = useState<TotpCodeResult | null>(null);
   const [hiddenFieldVisibleMap, setHiddenFieldVisibleMap] = useState<Record<number, boolean>>({});
   const [attachmentQueue, setAttachmentQueue] = useState<File[]>([]);
+  const [pendingUploads, setPendingUploads] = useState<PendingAttachmentUploads | null>(null);
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [repromptOpen, setRepromptOpen] = useState(false);
@@ -299,6 +343,7 @@ export default function VaultPage(props: VaultPageProps) {
     void recalculateSshFingerprint(draft.sshPublicKey);
   }, [isEditing, draft?.id, draft?.type]);
 
+  const searchActive = searchQuery.length > 0;
   const cipherMetaById = useMemo(() => {
     const meta = new Map<string, {
       name: string;
@@ -310,23 +355,10 @@ export default function VaultPage(props: VaultPageProps) {
     }>();
     for (const cipher of props.ciphers) {
       const name = String(cipher.decName || cipher.name || '');
-      const username = String(cipher.login?.decUsername || '');
       const uri = firstCipherUri(cipher);
-      const typedText = [
-        cipher.bankAccount?.decBankName,
-        cipher.bankAccount?.decNameOnAccount,
-        cipher.bankAccount?.decAccountNumber,
-        cipher.driversLicense?.decLicenseNumber,
-        cipher.driversLicense?.decFirstName,
-        cipher.driversLicense?.decLastName,
-        cipher.passport?.decPassportNumber,
-        cipher.passport?.decGivenName,
-        cipher.passport?.decSurname,
-      ].filter(Boolean).join('\n');
-      const cipherId = String(cipher.id || '').trim();
       meta.set(cipher.id, {
         name,
-        searchText: `${cipherId}\n${cipherId.replace(/-/g, '')}\n${name}\n${username}\n${uri}\n${typedText}`.toLowerCase(),
+        searchText: searchActive ? cipherSearchText(cipher, uri) : '',
         firstUri: uri,
         typeKey: cipherTypeKey(Number(cipher.type || 1)),
         sortTime: sortTimeValue(cipher),
@@ -334,7 +366,7 @@ export default function VaultPage(props: VaultPageProps) {
       });
     }
     return meta;
-  }, [props.ciphers]);
+  }, [props.ciphers, searchActive]);
 
   const cipherById = useMemo(() => {
     const map = new Map<string, Cipher>();
@@ -394,6 +426,7 @@ export default function VaultPage(props: VaultPageProps) {
   }, [props.ciphers, duplicateSignatureInfo]);
 
   const filteredCiphers = useMemo(() => {
+    const words = searchQuery ? [...new Set(searchQuery.split(/\s+/))] : [];
     const next = props.ciphers.filter((cipher) => {
       const meta = cipherMetaById.get(cipher.id);
       if (sidebarFilter.kind === 'trash') {
@@ -418,8 +451,10 @@ export default function VaultPage(props: VaultPageProps) {
           }
         }
       }
-      if (!searchQuery) return true;
-      return !!meta?.searchText.includes(searchQuery);
+      for (const word of words) {
+        if (!meta?.searchText.includes(word)) return false;
+      }
+      return true;
     });
 
     // Pre-compute group min name for duplicates group ordering
@@ -820,7 +855,7 @@ const folderName = useCallback((id: string | null | undefined): string => {
   }
 
   async function saveDraft(): Promise<void> {
-    if (!draft) return;
+    if (!draft || busy) return;
     let nextDraft = draft;
     if (nextDraft.type === 5) {
       const computedFingerprint = await computeSshFingerprint(nextDraft.sshPublicKey);
@@ -843,7 +878,11 @@ const folderName = useCallback((id: string | null | undefined): string => {
     setBusy(true);
     try {
       if (isCreating) {
-        await props.onCreate(nextDraft, attachmentQueue);
+        const pending = await props.onCreate(nextDraft, attachmentQueue);
+        if (pending) {
+          setSelectedCipherId(pending.cipherId);
+          setPendingUploads(pending);
+        }
       } else if (editedCipher) {
         const removeAttachmentIds = Object.keys(removedAttachmentIds).filter((id) => !!removedAttachmentIds[id]);
         await props.onUpdate(editedCipher, nextDraft, {
@@ -860,6 +899,16 @@ const folderName = useCallback((id: string | null | undefined): string => {
       if (isMobileLayout) setMobilePanel('detail');
     } catch {
       // The action layer already shows the user-facing error toast.
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryAttachments(): Promise<void> {
+    if (!pendingUploads || busy) return;
+    setBusy(true);
+    try {
+      setPendingUploads((await props.onRetryAttachments(pendingUploads)) || null);
     } finally {
       setBusy(false);
     }
@@ -1381,6 +1430,31 @@ const folderName = useCallback((id: string | null | undefined): string => {
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={!!pendingUploads}
+        title={t('txt_item_created')}
+        message={t('txt_item_saved_uploads_failed', { count: pendingUploads?.failed.length ?? 0 })}
+        confirmText={t('txt_retry_failed_uploads')}
+        cancelText={t('txt_close')}
+        confirmDisabled={busy}
+        cancelDisabled={busy}
+        onCancel={() => setPendingUploads(null)}
+        onConfirm={() => void retryAttachments()}
+      >
+        <div className="import-summary-failed-list max-h-[35dvh] overflow-auto text-start wrap-anywhere">
+          <ul>
+            {pendingUploads?.failed.map(({ file, reason }, index) => (
+              <li key={index}><strong>{file.name}</strong> — {reason}</li>
+            ))}
+          </ul>
+        </div>
+        {props.uploadingAttachmentName && (
+          <div className="dialog-message wrap-anywhere" role="status">
+            {t('txt_uploading_attachment_named', { name: props.uploadingAttachmentName })}
+          </div>
+        )}
+      </ConfirmDialog>
 
       <VaultDialogs
         busy={busy}

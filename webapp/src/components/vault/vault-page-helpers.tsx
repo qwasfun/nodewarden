@@ -571,9 +571,10 @@ export function draftFromCipher(cipher: Cipher): VaultDraft {
     draft.loginPassword = cipher.login.decPassword || '';
     draft.loginTotp = cipher.login.decTotp || '';
     draft.loginUris = (cipher.login.uris || []).map((x) => ({
-      uri: x.decUri || x.uri || '',
+      uri: x.decUri ?? x.uri ?? '',
       match: x.match ?? null,
-      originalUri: x.decUri || x.uri || '',
+      originalUri: x.decUri ?? x.uri ?? '',
+      preserveEmpty: x.decUri === '' && !!x.uri,
       extra: Object.fromEntries(
         Object.entries(x as Record<string, unknown>).filter(([key]) => !['uri', 'match', 'decUri'].includes(key))
       ),

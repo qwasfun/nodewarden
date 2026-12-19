@@ -86,7 +86,7 @@ const es: Record<string, string> = {
   "txt_demo_unlock_placeholder": "Demo: cualquier contraseña funciona, incluso vacío",
   "txt_backup_export": "Exportar copia de seguridad",
   "txt_backup_import": "Restaurar",
-  "txt_backup_include_attachments": "Incluir archivos adjuntos",
+  "txt_backup_include_attachments": "Incluir adjuntos y Sends de archivos",
   "txt_backup_export_description": "Descargar un ZIP de copia de seguridad de la instancia completa para su custodia manual.",
   "txt_backup_import_description": "Subir un ZIP de copia de seguridad previamente exportado y restaurarlo en esta instancia.",
   "txt_backup_exporting": "Exportando...",
@@ -310,6 +310,11 @@ const es: Record<string, string> = {
   "txt_backup_error_another_backup_or_restore_running": "Ya hay una tarea de copia o restauración en curso.",
   "txt_backup_error_another_backup_running": "Ya hay una tarea de copia en curso.",
   "txt_backup_error_archive_upload_failed": "No se pudo subir el archivo de copia.",
+  "txt_backup_error_archive_limit": "El ZIP supera el límite de restauración de {size} MiB. Usa una copia remota para guardar los archivos grandes por separado.",
+  "txt_backup_error_database_limit": "db.json supera el límite de restauración de {size} MiB.",
+  "txt_backup_error_entry_limit": "El ZIP supera el límite de restauración de {count} archivos. Usa una copia remota para guardarlos por separado.",
+  "txt_backup_error_blob_size_mismatch": "El tamaño de un archivo descargado no coincide con el manifiesto. Vuelve a crear la copia de seguridad.",
+  "txt_backup_error_send_update_required": "Esta copia de seguridad incluye archivos de Send. Actualiza la bóveda web y vuelve a exportarla.",
   "txt_backup_error_archive_upload_verification_failed_attempts": "La verificación de subida falló tras {count} intento(s): {reason}",
   "txt_backup_error_attachment_blob_invalid": "El objeto de adjunto de copia no es válido.",
   "txt_backup_error_attachment_blob_required": "Falta el objeto de adjunto de copia.",
@@ -406,9 +411,9 @@ const es: Record<string, string> = {
   "txt_backup_retention_count": "Conservar",
   "txt_backup_retention_count_suffix": "elementos",
   "txt_backup_retention_count_hint": "Dejar vacío para conservar todos los archivos de copia de seguridad. Los destinos nuevos predeterminan 30.",
-  "txt_backup_destination_include_attachments": "Incluir archivos adjuntos",
+  "txt_backup_destination_include_attachments": "Incluir adjuntos y Sends de archivos",
   "txt_backup_include_attachments_help_button": "Ayuda de copia de seguridad de adjuntos",
-  "txt_backup_include_attachments_help": "Los adjuntos se almacenan de forma incremental en la carpeta de adjuntos remotos, por lo que las copias de seguridad posteriores solo suben archivos nuevos. Eliminar un adjunto localmente no elimina las copias remotas anteriores. Durante la restauración, NodeWarden lee los archivos necesarios de la carpeta de adjuntos y omite cualquier adjunto que ya no esté disponible.",
+  "txt_backup_include_attachments_help": "Siempre se incluyen los Sends de texto. Activa esta opción para guardar adjuntos y Sends de archivos de forma incremental en la carpeta remota attachments. El borrado local conserva las copias remotas. Guarda la carpeta para la restauración.",
   "txt_backup_enable_schedule": "Activar copia de seguridad automática diaria",
   "txt_backup_schedule_note": "El worker verifica la programación cada 5 minutos. Comienza a la hora seleccionada en la zona horaria seleccionada, luego se repite según el intervalo de horas elegido y se reinicia desde esa hora de inicio cada día.",
   "txt_backup_schedule_disabled": "Desactivado",
@@ -445,7 +450,7 @@ const es: Record<string, string> = {
   "txt_backup_no_file_selected": "Ningún archivo de copia de seguridad seleccionado",
   "txt_backup_selected_file_name": "Archivo seleccionado: {name}",
   "txt_backup_replace_confirm_title": "Reemplazar datos de la instancia actual",
-  "txt_backup_replace_confirm_message": "La instancia actual ya contiene datos. ¿Continuar con la restauración y reemplazar los datos de la instancia actual con la copia de seguridad seleccionada después de que la verificación sea exitosa?",
+  "txt_backup_replace_confirm_message": "Tras la verificación, la copia sustituirá los datos de la instancia actual. Restaurar los Sends puede reactivar enlaces antiguos o invalidar los actuales. ¿Continuar?",
   "txt_backup_clear_and_import": "Reemplazar e importar",
   "txt_backup_clear_and_restore": "Reemplazar y restaurar",
   "txt_access_count": "Número de accesos",
@@ -1104,6 +1109,8 @@ const es: Record<string, string> = {
   "txt_uri_match_starts_with": "Empieza con",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Usuarios",
+  "txt_vault_sync_failed": "No se pudo sincronizar la bóveda. Comprueba tu conexión y vuelve a intentarlo.",
+  "txt_changes_saved_sync_failed": "Se guardaron los cambios, pero no se pudo sincronizar la bóveda. Vuelve a sincronizarla.",
   "txt_vault_synced": "Bóveda sincronizada",
   "txt_verification_code": "Código de verificación",
   "txt_verify": "Verificar",
@@ -1162,6 +1169,8 @@ const es: Record<string, string> = {
   "txt_import_failed_attachments_title": "{count} adjunto(s) no fueron importados:",
   "txt_import_attachment_target_not_found": "Elemento importado correspondiente no encontrado.",
   "txt_upload_attachment_failed": "Error al subir adjunto.",
+  "txt_item_saved_uploads_failed": "Elemento guardado. Puedes volver a subir los {count} archivos adjuntos que fallaron.",
+  "txt_retry_failed_uploads": "Reintentar las subidas fallidas",
   "txt_import_file_password_required": "Por favor, introduzca la contraseña del archivo.",
   "txt_import_invalid_zip_password": "Contraseña ZIP no válida.",
   "txt_export_completed": "Exportación completada",
@@ -1204,6 +1213,7 @@ const es: Record<string, string> = {
   "txt_invalid_encrypted_export": "Archivo de exportación cifrado no válido.",
   "txt_export_belongs_to_another_account": "Esta exportación cifrada pertenece a otra cuenta.",
   "txt_invalid_argon2id_params": "Parámetros Argon2id no válidos en el archivo de exportación.",
+  "txt_account_kdf_invalid": "Los parámetros de derivación de clave de la cuenta no son válidos o no son compatibles.",
   "txt_unsupported_kdf_type": "Tipo kdf no soportado: {type}",
   "txt_invalid_file_password": "Contraseña de archivo no válida.",
   "txt_failed_to_map_attachments": "Error al asignar {count} adjunto(s) a los elementos importados.",
@@ -1460,7 +1470,9 @@ const es: Record<string, string> = {
 };
 
 Object.assign(es, {
-  "nav_password_security": "Seguridad de contraseñas", "txt_password_security": "Comprobación de seguridad", "txt_password_security_privacy": "Las contraseñas se comprueban localmente. Solo se envía un prefijo de hash anónimo a la base de filtraciones al iniciar la comprobación.", "txt_check_password_security": "Iniciar comprobación", "txt_checking_password_security": "Comprobando", "txt_recheck_password_security": "Comprobar de nuevo", "txt_password_security_ready": "Tu bóveda está lista para una comprobación de seguridad.", "txt_password_security_no_login": "No hay contraseñas de inicio de sesión para comprobar.", "txt_password_security_manual": "La comprobación solo empieza cuando la eliges. Los resultados se conservan solo en esta página.", "txt_password_security_no_login_help": "Añade un inicio de sesión con contraseña y vuelve aquí para comprobarlo.", "txt_exposed_passwords": "Filtradas", "txt_reused_passwords": "Reutilizadas", "txt_weak_passwords": "Débiles", "txt_passwords_checked": "Comprobadas", "txt_password_security_unavailable": "{count} comprobaciones no pudieron acceder a la base de filtraciones. No se marcan como seguras.", "txt_password_security_not_checked": "Sin comprobar", "txt_password_exposed_count": "Encontrada en {count} filtraciones", "txt_password_reused_count": "Usada {count} veces", "txt_weak_password": "Contraseña débil", "txt_no_password_risks": "No se encontraron riesgos de contraseña", "txt_open_vault": "Abrir bóveda", "txt_check_password_breach": "Comprobar filtración", "txt_password_not_found_in_breaches": "No encontrada en la base de filtraciones", "txt_password_security_check_failed": "No se pudo completar la comprobación de filtraciones."
+  "nav_password_security": "Seguridad de contraseñas", "txt_password_security": "Comprobación de seguridad", "txt_password_security_privacy": "Las contraseñas se comprueban localmente. Solo se envía un prefijo de hash anónimo a la base de filtraciones al iniciar la comprobación.", "txt_check_password_security": "Iniciar comprobación", "txt_checking_password_security": "Comprobando", "txt_recheck_password_security": "Revisar todo de nuevo", "txt_password_security_ready": "Tu bóveda está lista para una comprobación de seguridad.", "txt_password_security_no_login": "No hay contraseñas de inicio de sesión para comprobar.", "txt_password_security_manual": "La comprobación en línea solo se inicia cuando la solicitas. Los resultados de las contraseñas sin cambios se conservan hasta que bloquees la bóveda, cierres sesión o recargues la página.",
+  "txt_password_security_pending": "Quedan {count} contraseñas por comprobar.",
+  "txt_password_security_scan_pending": "Comprobar las pendientes", "txt_password_security_no_login_help": "Añade un inicio de sesión con contraseña y vuelve aquí para comprobarlo.", "txt_exposed_passwords": "Filtradas", "txt_reused_passwords": "Reutilizadas", "txt_weak_passwords": "Débiles", "txt_passwords_checked": "Comprobadas", "txt_password_security_unavailable": "{count} comprobaciones no pudieron acceder a la base de filtraciones. No se marcan como seguras.", "txt_password_security_not_checked": "Sin comprobar", "txt_password_exposed_count": "Encontrada en {count} filtraciones", "txt_password_reused_count": "Usada {count} veces", "txt_weak_password": "Contraseña débil", "txt_no_password_risks": "No se encontraron riesgos de contraseña", "txt_open_vault": "Abrir bóveda", "txt_check_password_breach": "Comprobar filtración", "txt_password_not_found_in_breaches": "No encontrada en la base de filtraciones", "txt_password_security_check_failed": "No se pudo completar la comprobación de filtraciones."
 });
 
 Object.assign(es, { "txt_password_security_last_checked": "Última comprobación: {value}" });

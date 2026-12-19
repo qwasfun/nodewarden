@@ -1,6 +1,8 @@
 import { Env, Cipher, Folder, CipherType } from '../types';
+import { normalizeImportDate, readArchiveDate } from '../../shared/import-date';
 import { notifyUserVaultSync } from '../durable/notifications-hub';
 import { StorageService } from '../services/storage';
+import { prepareRevisionUpdate } from '../services/storage-revision-repo';
 import { errorResponse, jsonResponse } from '../utils/response';
 import { readActingDeviceIdentifier } from '../utils/device';
 import { generateUUID } from '../utils/uuid';
@@ -12,6 +14,9 @@ interface CiphersImportRequest {
   ciphers: Array<{
     id?: string | null;
     type: number;
+    creationDate?: string | null;
+    revisionDate?: string | null;
+    archivedDate?: string | null;
     name?: string | null;
     notes?: string | null;
     favorite?: boolean;
@@ -81,10 +86,6 @@ interface CiphersImportRequest {
   }>;
 }
 
-function bindNull(v: any): any {
-  return v === undefined ? null : v;
-}
-
 function readAliasedImportProp<T = unknown>(source: any, aliases: string[]): T | undefined {
   if (!source || typeof source !== 'object') return undefined;
   for (const key of aliases) {
@@ -101,11 +102,18 @@ function normalizeOptionalId(value: unknown): string | null {
   return normalized ? normalized : null;
 }
 
-async function runBatchInChunks(db: D1Database, statements: D1PreparedStatement[], chunkSize: number): Promise<void> {
-  for (let i = 0; i < statements.length; i += chunkSize) {
-    const chunk = statements.slice(i, i + chunkSize);
-    await db.batch(chunk);
+// Bind each validated row as JSON so that a large import needs few statements
+// and can still commit in a single D1 batch. Only placeholders enter the SQL.
+function prepareImportRows(db: D1Database, rows: (Folder | Cipher)[], insert: string): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  const size = StorageService.MAX_D1_SQL_VARIABLES;
+  for (let i = 0; i < rows.length; i += size) {
+    const chunk = rows.slice(i, i + size);
+    const values = chunk.map(() => '(?)').join(', ');
+    statements.push(db.prepare(`WITH imported(data) AS (VALUES ${values}) ${insert}`)
+      .bind(...chunk.map((row) => JSON.stringify(row))));
   }
+  return statements;
 }
 
 // POST /api/ciphers/import - Bitwarden client import endpoint
@@ -130,7 +138,6 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
   }
 
   const now = new Date().toISOString();
-  const batchChunkSize = LIMITS.performance.bulkMoveChunkSize;
 
   // Create folders and build index -> id mapping
   const folderIdMap = new Map<number, string>();
@@ -150,18 +157,6 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
     };
 
     folderRows.push(folder);
-  }
-
-  if (folderRows.length > 0) {
-    const folderStatements = folderRows.map(folder =>
-      env.DB
-        .prepare(
-          'INSERT INTO folders(id, user_id, name, created_at, updated_at) VALUES(?, ?, ?, ?, ?) ' +
-          'ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id, name=excluded.name, updated_at=excluded.updated_at'
-        )
-        .bind(folder.id, folder.userId, folder.name, folder.createdAt, folder.updatedAt)
-    );
-    await runBatchInChunks(env.DB, folderStatements, batchChunkSize);
   }
 
   // Build cipher index -> folder id mapping from relationships
@@ -200,11 +195,11 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
       ...c,
       id: generateUUID(),
       userId: userId,
-      type: c.type as CipherType,
+      type: (Number(c.type) || 1) as CipherType,
       folderId: folderId,
       name: c.name ?? 'Untitled',
       notes: c.notes ?? null,
-      favorite: c.favorite ?? false,
+      favorite: !!c.favorite,
       login: login ? {
         ...login,
         username: login.username ?? null,
@@ -219,7 +214,7 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
         autofillOnPageLoad: login.autofillOnPageLoad ?? null,
         fido2Credentials: Array.isArray(login.fido2Credentials) ? login.fido2Credentials : null,
         uri: login.uri ?? null,
-        passwordRevisionDate: login.passwordRevisionDate ?? null,
+        passwordRevisionDate: normalizeImportDate(login.passwordRevisionDate),
       } : null,
       card: card ? {
         ...card,
@@ -261,17 +256,26 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
       })) || null,
       passwordHistory: passwordHistory ?? null,
       reprompt: c.reprompt ?? 0,
-      sshKey: normalizeCipherSshKeyForCompatibility(sshKey ?? null),
+      sshKey: normalizeCipherSshKeyForCompatibility(sshKey) ?? sshKey ?? null,
       bankAccount: bankAccount ?? null,
       driversLicense: driversLicense ?? null,
       passport: passport ?? null,
       key: key ?? null,
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
+      createdAt: normalizeImportDate(readAliasedImportProp(c, ['creationDate', 'CreationDate'])) ?? now,
+      updatedAt: normalizeImportDate(readAliasedImportProp(c, ['revisionDate', 'RevisionDate'])) ?? now,
+      archivedAt: readArchiveDate(c),
       deletedAt: null,
     };
     delete cipher.Login;
+    // API dates are derived from the timestamp columns, never from passthrough data.
+    delete cipher.creationDate;
+    delete cipher.CreationDate;
+    delete cipher.revisionDate;
+    delete cipher.RevisionDate;
+    delete cipher.archivedDate;
+    delete cipher.ArchivedDate;
+    delete cipher.ArchivedAt;
+    delete cipher.archived_at;
     const compatibilityError = validateCipherEncryptedFieldsForCompatibility(cipher);
     if (compatibilityError) {
       return errorResponse(`Cipher ${i + 1}: ${compatibilityError}`, 400);
@@ -281,38 +285,25 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
     cipherMapRows.push({ index: i, sourceId, id: cipher.id });
   }
 
-  if (cipherRows.length > 0) {
-    const cipherStatements = cipherRows.map(cipher => {
-      const data = JSON.stringify(cipher);
-      return env.DB
-        .prepare(
-          'INSERT INTO ciphers(id, user_id, type, folder_id, name, notes, favorite, data, reprompt, key, created_at, updated_at, archived_at, deleted_at) ' +
-          'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
-          'ON CONFLICT(id) DO UPDATE SET ' +
-          'user_id=excluded.user_id, type=excluded.type, folder_id=excluded.folder_id, name=excluded.name, notes=excluded.notes, favorite=excluded.favorite, data=excluded.data, reprompt=excluded.reprompt, key=excluded.key, updated_at=excluded.updated_at, archived_at=excluded.archived_at, deleted_at=excluded.deleted_at'
-        )
-        .bind(
-          cipher.id,
-          cipher.userId,
-          Number(cipher.type) || 1,
-          bindNull(cipher.folderId),
-          bindNull(cipher.name),
-          bindNull(cipher.notes),
-          cipher.favorite ? 1 : 0,
-          data,
-          bindNull(cipher.reprompt ?? 0),
-          bindNull(cipher.key),
-          cipher.createdAt,
-          cipher.updatedAt,
-          bindNull(cipher.archivedAt),
-          bindNull(cipher.deletedAt)
-        );
-    });
-    await runBatchInChunks(env.DB, cipherStatements, batchChunkSize);
-  }
-
-  // Update revision date
-  const revisionDate = await storage.updateRevisionDate(userId);
+  // Validate every item first. Imported IDs are newly generated, so even an
+  // unexpected collision must roll back the import instead of replacing data.
+  const result = await env.DB.batch<{ revision_date: string }>([
+    ...prepareImportRows(env.DB, folderRows, `
+      INSERT INTO folders(id, user_id, name, created_at, updated_at)
+      SELECT json_extract(data, '$.id'), json_extract(data, '$.userId'), json_extract(data, '$.name'),
+             json_extract(data, '$.createdAt'), json_extract(data, '$.updatedAt')
+      FROM imported`),
+    ...prepareImportRows(env.DB, cipherRows, `
+      INSERT INTO ciphers(id, user_id, type, folder_id, name, notes, favorite, data,
+                          reprompt, key, created_at, updated_at, archived_at, deleted_at)
+      SELECT json_extract(data, '$.id'), json_extract(data, '$.userId'), json_extract(data, '$.type'),
+             json_extract(data, '$.folderId'), json_extract(data, '$.name'), json_extract(data, '$.notes'),
+             json_extract(data, '$.favorite'), data, json_extract(data, '$.reprompt'), json_extract(data, '$.key'),
+             json_extract(data, '$.createdAt'), json_extract(data, '$.updatedAt'), json_extract(data, '$.archivedAt'), NULL
+      FROM imported`),
+    prepareRevisionUpdate(env.DB, userId),
+  ]);
+  const revisionDate = result[result.length - 1].results[0].revision_date;
   notifyUserVaultSync(env, userId, revisionDate, readActingDeviceIdentifier(request));
 
   if (returnCipherMap) {

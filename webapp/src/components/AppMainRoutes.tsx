@@ -8,7 +8,7 @@ import type { AdminBackupImportResponse, AdminBackupRunResponse, AdminBackupSett
 import type { AuditLogFilters } from '@/lib/api/admin';
 import type { CiphersImportPayload } from '@/lib/api/vault';
 import { t } from '@/lib/i18n';
-import type { AccountPasskeyCredential, AdminInvite, AdminUser, AuditLogListResult, AuditLogSettings, AuthRequest, AuthorizedDevice, Cipher, CustomEquivalentDomain, DomainRules, Folder as VaultFolder, Profile, Send, SendDraft, SessionState, TwoFactorPasskeySettings, VaultDraft, YubiKeyOtpSettings } from '@/lib/types';
+import type { AccountPasskeyCredential, AdminInvite, AdminUser, AuditLogListResult, AuditLogSettings, AuthRequest, AuthorizedDevice, Cipher, CustomEquivalentDomain, DomainRules, Folder as VaultFolder, PendingAttachmentUploads, Profile, Send, SendDraft, SessionState, TwoFactorPasskeySettings, VaultDraft, YubiKeyOtpSettings } from '@/lib/types';
 import type { ExportRequest } from '@/lib/export-formats';
 
 const VaultPage = lazy(() => import('@/components/VaultPage'));
@@ -83,7 +83,8 @@ export interface AppMainRoutesProps {
     attachments?: ImportAttachmentFile[]
   ) => Promise<ImportResultSummary>;
   onExport: (request: ExportRequest) => Promise<void>;
-  onCreateVaultItem: (draft: VaultDraft, attachments?: File[]) => Promise<void>;
+  onCreateVaultItem: (draft: VaultDraft, attachments?: File[]) => Promise<PendingAttachmentUploads | void>;
+  onRetryVaultAttachments: (pending: PendingAttachmentUploads) => Promise<PendingAttachmentUploads | void>;
   onUpdateVaultItem: (cipher: Cipher, draft: VaultDraft, options?: { addFiles?: File[]; removeAttachmentIds?: string[] }) => Promise<void>;
   onDeleteVaultItem: (cipher: Cipher) => Promise<void>;
   onArchiveVaultItem: (cipher: Cipher) => Promise<void>;
@@ -220,7 +221,7 @@ export default function AppMainRoutes(props: AppMainRoutesProps) {
             </div>
           )}
           <Suspense fallback={<RouteContentFallback />}>
-            <PasswordSecurityPage ciphers={props.decryptedCiphers} loading={props.ciphersLoading} />
+            <PasswordSecurityPage account={props.profile?.id || props.session?.email || ''} ciphers={props.decryptedCiphers} loading={props.ciphersLoading} />
           </Suspense>
         </div>
       </Route>
@@ -261,6 +262,7 @@ export default function AppMainRoutes(props: AppMainRoutesProps) {
             emailForReprompt={props.profile?.email || props.session?.email || ''}
             onRefresh={props.onRefreshVault}
             onCreate={props.onCreateVaultItem}
+            onRetryAttachments={props.onRetryVaultAttachments}
             onUpdate={props.onUpdateVaultItem}
             onDelete={props.onDeleteVaultItem}
             onArchive={props.onArchiveVaultItem}

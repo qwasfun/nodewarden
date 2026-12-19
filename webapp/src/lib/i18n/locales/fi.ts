@@ -86,7 +86,7 @@ const fi: Record<string, string> = {
   "txt_demo_unlock_placeholder": "Demo: mikä tahansa salasana toimii, jopa tyhjä",
   "txt_backup_export": "Vie varmuuskopio",
   "txt_backup_import": "Palauta",
-  "txt_backup_include_attachments": "Sisällytä liitteet",
+  "txt_backup_include_attachments": "Sisällytä liitteet ja Send-tiedostot",
   "txt_backup_export_description": "Lataa täysi instanssin varmuuskopio (ZIP) manuaalista turvasäilytystä varten.",
   "txt_backup_import_description": "Lataa aiemmin viety varmuuskopio (ZIP) ja palauta se tähän instanssiin.",
   "txt_backup_exporting": "Viedään...",
@@ -310,6 +310,11 @@ const fi: Record<string, string> = {
   "txt_backup_error_another_backup_or_restore_running": "Toinen varmuuskopiointi- tai palautustehtävä on jo käynnissä.",
   "txt_backup_error_another_backup_running": "Toinen varmuuskopiointitehtävä on jo käynnissä.",
   "txt_backup_error_archive_upload_failed": "Varmuuskopioarkiston lähetys epäonnistui.",
+  "txt_backup_error_archive_limit": "ZIP-tiedosto ylittää palautuksen kokorajan ({size} MiB). Tallenna suuret tiedostot erikseen etävarmuuskopiolla.",
+  "txt_backup_error_database_limit": "db.json ylittää palautuksen kokorajan ({size} MiB).",
+  "txt_backup_error_entry_limit": "ZIP-tiedostossa on enemmän kuin palautuksen sallimat {count} tiedostoa. Tallenna tiedostot erikseen etävarmuuskopiolla.",
+  "txt_backup_error_blob_size_mismatch": "Ladatun tiedoston koko ei vastaa varmuuskopion tiedostoluetteloa. Yritä varmuuskopiointia uudelleen.",
+  "txt_backup_error_send_update_required": "Tämä varmuuskopio sisältää Send-tiedostoja. Päivitä verkkoholvi ja yritä viedä tiedot uudelleen.",
   "txt_backup_error_archive_upload_verification_failed_attempts": "Varmuuskopion lähetyksen vahvistus epäonnistui {count} yrityksen jälkeen: {reason}",
   "txt_backup_error_attachment_blob_invalid": "Varmuuskopion liite-blob on virheellinen.",
   "txt_backup_error_attachment_blob_required": "Varmuuskopion liite-blob vaaditaan.",
@@ -406,9 +411,9 @@ const fi: Record<string, string> = {
   "txt_backup_retention_count": "Säilytä",
   "txt_backup_retention_count_suffix": "kpl",
   "txt_backup_retention_count_hint": "Jätä tyhjäksi säilyttääksesi kaikki varmuuskopiotiedostot. Uudet kohteet käyttävät oletuksena arvoa 30.",
-  "txt_backup_destination_include_attachments": "Sisällytä liitteet",
+  "txt_backup_destination_include_attachments": "Sisällytä liitteet ja Send-tiedostot",
   "txt_backup_include_attachments_help_button": "Ohje liitteiden varmuuskopiointiin",
-  "txt_backup_include_attachments_help": "Liitteet tallennetaan inkrementaalisesti etäliitekansioon, joten myöhemmät varmuuskopiot lataavat yleensä vain uudet tiedostot. Liitteen poistaminen paikallisesti ei poista aiempia etäkopioita. Palautuksen aikana NodeWarden lukee vaaditut tiedostot liitekansiosta ja ohittaa kaikki liitteet, joita ei ole enää saatavilla.",
+  "txt_backup_include_attachments_help": "Tekstimuotoiset Send-jaot sisältyvät aina varmuuskopioon. Tämä asetus tallentaa liitteet ja Send-tiedostot lisäävästi etäpalvelimen attachments-kansioon. Paikallinen poisto säilyttää etäkopiot. Säilytä kansio palautusta varten.",
   "txt_backup_enable_schedule": "Ota automaattinen päivittäinen varmuuskopiointi käyttöön",
   "txt_backup_schedule_note": "Worker tarkistaa aikataulun 5 minuutin välein. Se alkaa valittuun aikaan valitulla aikavyöhykkeellä, toistuu sitten valitun tuntivälin mukaisesti, ja nollautuu tuosta aloitusajasta joka päivä.",
   "txt_backup_schedule_disabled": "Poistettu käytöstä",
@@ -445,7 +450,7 @@ const fi: Record<string, string> = {
   "txt_backup_no_file_selected": "Varmuuskopiotiedostoa ei ole valittu",
   "txt_backup_selected_file_name": "Valittu tiedosto: {name}",
   "txt_backup_replace_confirm_title": "Korvaa nykyinen instanssin data",
-  "txt_backup_replace_confirm_message": "Nykyinen instanssi sisältää jo dataa. Jatketaanko palautusta ja korvataanko nykyinen instanssin data valitulla varmuuskopiolla, kun vahvistus onnistuu?",
+  "txt_backup_replace_confirm_message": "Varmuuskopio korvaa nykyisen instanssin tiedot tarkistuksen jälkeen. Send-jakojen palautus voi aktivoida vanhoja linkkejä uudelleen tai poistaa nykyisiä käytöstä. Jatketaanko?",
   "txt_backup_clear_and_import": "Korvaa ja Tuo",
   "txt_backup_clear_and_restore": "Korvaa ja Palauta",
   "txt_access_count": "Avauskerrat",
@@ -1104,6 +1109,8 @@ const fi: Record<string, string> = {
   "txt_uri_match_starts_with": "Alkaa merkeillä",
   "txt_uri_match_regular_expression": "Säännöllinen lauseke (Regex)",
   "txt_users": "Käyttäjät",
+  "txt_vault_sync_failed": "Holvin synkronointi epäonnistui. Tarkista verkkoyhteys ja yritä uudelleen.",
+  "txt_changes_saved_sync_failed": "Muutokset tallennettiin, mutta holvin synkronointi epäonnistui. Yritä synkronointia uudelleen.",
   "txt_vault_synced": "Holvi synkronoitu",
   "txt_verification_code": "Vahvistuskoodi",
   "txt_verify": "Vahvista",
@@ -1162,6 +1169,8 @@ const fi: Record<string, string> = {
   "txt_import_failed_attachments_title": "{count} liitettä ei tuotu:",
   "txt_import_attachment_target_not_found": "Vastaavaa tuotua nimikettä ei löytynyt.",
   "txt_upload_attachment_failed": "Liitteen lähetys epäonnistui.",
+  "txt_item_saved_uploads_failed": "Kohde tallennettu. Voit yrittää lähettää uudelleen {count} liitettä, joiden lähetys epäonnistui.",
+  "txt_retry_failed_uploads": "Yritä epäonnistuneita lähetyksiä uudelleen",
   "txt_import_file_password_required": "Syötä tiedoston salasana.",
   "txt_import_invalid_zip_password": "Virheellinen ZIP-salasana.",
   "txt_export_completed": "Vienti valmis",
@@ -1204,6 +1213,7 @@ const fi: Record<string, string> = {
   "txt_invalid_encrypted_export": "Virheellinen salattu vientitiedosto.",
   "txt_export_belongs_to_another_account": "Tämä salattu vienti kuuluu toiselle tilille.",
   "txt_invalid_argon2id_params": "Virheelliset Argon2id-parametrit vientitiedostossa.",
+  "txt_account_kdf_invalid": "Tilin avaimen johdannan asetukset ovat virheelliset tai niitä ei tueta.",
   "txt_unsupported_kdf_type": "Ei-tuettu kdfType: {type}",
   "txt_invalid_file_password": "Virheellinen tiedoston salasana.",
   "txt_failed_to_map_attachments": "Epäonnistuttiin yhdistämään {count} liitettä tuotuihin nimikkeisiin.",
@@ -1460,7 +1470,9 @@ const fi: Record<string, string> = {
 };
 
 Object.assign(fi, {
-  "nav_password_security": "Salasanasuojaus", "txt_password_security": "Salasanojen turvatarkistus", "txt_password_security_privacy": "Salasanat tarkistetaan paikallisesti. Vain anonyymi hajautteen alku lähetetään vuototietokantaan tarkistuksen alkaessa.", "txt_check_password_security": "Aloita tarkistus", "txt_checking_password_security": "Tarkistetaan", "txt_recheck_password_security": "Tarkista uudelleen", "txt_password_security_ready": "Holvisi on valmis turvatarkistukseen.", "txt_password_security_no_login": "Tarkistettavia kirjautumissalasanoja ei ole.", "txt_password_security_manual": "Tarkistus käynnistyy vain valinnastasi. Tulokset säilyvät vain tällä sivulla.", "txt_password_security_no_login_help": "Lisää kirjautuminen salasanalla ja palaa sitten tarkistamaan se.", "txt_exposed_passwords": "Vuotaneet", "txt_reused_passwords": "Uudelleenkäytetyt", "txt_weak_passwords": "Heikot", "txt_passwords_checked": "Tarkistettu", "txt_password_security_unavailable": "{count} salasanatarkistusta ei tavoittanut vuototietokantaa. Niitä ei merkitä turvallisiksi.", "txt_password_security_not_checked": "Ei tarkistettu", "txt_password_exposed_count": "Löytyi {count} vuodosta", "txt_password_reused_count": "Käytetty {count} kertaa", "txt_weak_password": "Heikko salasana", "txt_no_password_risks": "Salasanariskejä ei löytynyt", "txt_open_vault": "Avaa holvi", "txt_check_password_breach": "Tarkista vuoto", "txt_password_not_found_in_breaches": "Ei löytynyt vuototietokannasta", "txt_password_security_check_failed": "Vuototarkistusta ei voitu suorittaa."
+  "nav_password_security": "Salasanasuojaus", "txt_password_security": "Salasanojen turvatarkistus", "txt_password_security_privacy": "Salasanat tarkistetaan paikallisesti. Vain anonyymi hajautteen alku lähetetään vuototietokantaan tarkistuksen alkaessa.", "txt_check_password_security": "Aloita tarkistus", "txt_checking_password_security": "Tarkistetaan", "txt_recheck_password_security": "Tarkista kaikki uudelleen", "txt_password_security_ready": "Holvisi on valmis turvatarkistukseen.", "txt_password_security_no_login": "Tarkistettavia kirjautumissalasanoja ei ole.", "txt_password_security_manual": "Verkkotarkistus käynnistyy vain pyynnöstäsi. Muuttumattomien salasanojen tulokset säilyvät, kunnes lukitset holvin, kirjaudut ulos tai päivität sivun.",
+  "txt_password_security_pending": "Vielä {count} salasanaa on tarkistamatta.",
+  "txt_password_security_scan_pending": "Tarkista loput salasanat", "txt_password_security_no_login_help": "Lisää kirjautuminen salasanalla ja palaa sitten tarkistamaan se.", "txt_exposed_passwords": "Vuotaneet", "txt_reused_passwords": "Uudelleenkäytetyt", "txt_weak_passwords": "Heikot", "txt_passwords_checked": "Tarkistettu", "txt_password_security_unavailable": "{count} salasanatarkistusta ei tavoittanut vuototietokantaa. Niitä ei merkitä turvallisiksi.", "txt_password_security_not_checked": "Ei tarkistettu", "txt_password_exposed_count": "Löytyi {count} vuodosta", "txt_password_reused_count": "Käytetty {count} kertaa", "txt_weak_password": "Heikko salasana", "txt_no_password_risks": "Salasanariskejä ei löytynyt", "txt_open_vault": "Avaa holvi", "txt_check_password_breach": "Tarkista vuoto", "txt_password_not_found_in_breaches": "Ei löytynyt vuototietokannasta", "txt_password_security_check_failed": "Vuototarkistusta ei voitu suorittaa."
 });
 
 Object.assign(fi, { "txt_password_security_last_checked": "Tarkistettu viimeksi: {value}" });

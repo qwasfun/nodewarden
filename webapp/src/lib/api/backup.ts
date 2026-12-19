@@ -1,4 +1,10 @@
 import { t } from '../i18n';
+import {
+  type BackupBlobManifest,
+  createBackupEntryValidator,
+  preflightBackupZip,
+  validateArchiveSize,
+} from '../../../../shared/backup-limits';
 import type {
   BackupDestinationConfig,
   BackupDestinationRecord,
@@ -108,6 +114,8 @@ export interface AdminBackupImportCounts {
   ciphers: number;
   attachments: number;
   attachmentFiles: number;
+  sends?: number;
+  sendFiles?: number;
 }
 
 export interface AdminBackupImportSkippedItem {
@@ -146,16 +154,6 @@ export interface BackupExportClientProgressEvent {
   error?: string | null;
 }
 
-interface BackupExportManifestAttachmentBlob {
-  cipherId: string;
-  attachmentId: string;
-  blobName: string;
-}
-
-interface BackupExportManifest {
-  attachmentBlobs?: BackupExportManifestAttachmentBlob[];
-}
-
 const BACKUP_FILE_HASH_PREFIX_LENGTH = 5;
 
 function extractBackupTimestampFromFileName(fileName: string): string | null {
@@ -183,7 +181,7 @@ export async function exportAdminBackup(
   const resp = await authedFetch('/api/admin/backup/export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ includeAttachments, masterPasswordHash }),
+    body: JSON.stringify({ includeAttachments, masterPasswordHash, supportsSendFileBlobs: true }),
   });
   if (!resp.ok) throw new Error(await parseErrorMessage(resp, t('txt_backup_export_failed')));
 
@@ -214,6 +212,14 @@ export async function buildCompleteAdminBackupExport(
   onProgress?: (event: BackupExportClientProgressEvent) => void | Promise<void>
 ): Promise<AdminBackupExportPayload> {
   const payload = await exportAdminBackup(authedFetch, masterPasswordHash, includeAttachments);
+  // A cached Web Vault may be talking to an older Worker. Check the ZIP
+  // directory first, without expanding anything for a metadata-only backup.
+  validateArchiveSize(payload.bytes.byteLength);
+  const validate = createBackupEntryValidator();
+  const zipped = unzipSync(payload.bytes, { filter: (entry) => {
+    validate(entry.name, entry.originalSize);
+    return includeAttachments;
+  } });
   if (!includeAttachments) {
     await onProgress?.({
       operation: 'backup-export',
@@ -226,19 +232,19 @@ export async function buildCompleteAdminBackupExport(
     return payload;
   }
 
-  const zipped = unzipSync(payload.bytes);
   const manifestBytes = zipped['manifest.json'];
-  if (!manifestBytes) {
+  if (!manifestBytes || !zipped['db.json']) {
     throw new Error(t('txt_backup_export_failed'));
   }
 
-  let manifest: BackupExportManifest;
+  let manifest: BackupBlobManifest;
   try {
-    manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as BackupExportManifest;
+    manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as BackupBlobManifest;
   } catch {
     throw new Error(t('txt_backup_export_failed'));
   }
 
+  const downloads = preflightBackupZip(zipped, manifest);
   await onProgress?.({
     operation: 'backup-export',
     source: 'local',
@@ -247,9 +253,10 @@ export async function buildCompleteAdminBackupExport(
     stageTitle: 'txt_backup_export_progress_fetch_attachments_title',
     stageDetail: 'txt_backup_export_progress_fetch_attachments_detail',
   });
-  for (const attachment of manifest.attachmentBlobs || []) {
-    const bytes = await downloadAdminBackupAttachmentBlob(authedFetch, attachment.blobName, masterPasswordHash);
-    zipped[`attachments/${attachment.cipherId}/${attachment.attachmentId}.bin`] = bytes;
+  for (const { path, blobName, sizeBytes } of downloads) {
+    const bytes = await downloadAdminBackupAttachmentBlob(authedFetch, blobName, masterPasswordHash);
+    if (bytes.byteLength !== sizeBytes) throw new Error(t('txt_backup_error_blob_size_mismatch'));
+    zipped[path] = bytes;
   }
 
   await onProgress?.({
@@ -261,6 +268,7 @@ export async function buildCompleteAdminBackupExport(
     stageDetail: 'txt_backup_export_progress_rebuild_detail',
   });
   const rebuiltBytes = zipSync(zipped, { level: 0 });
+  validateArchiveSize(rebuiltBytes.byteLength);
   const rebuiltFileName = await applyBackupFileIntegrityName(payload.fileName, rebuiltBytes);
   await onProgress?.({
     operation: 'backup-export',

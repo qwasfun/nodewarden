@@ -86,7 +86,7 @@ const de: Record<string, string> = {
   "txt_demo_unlock_placeholder": "Demo: Jedes Passwort funktioniert, auch ein leeres",
   "txt_backup_export": "Backup exportieren",
   "txt_backup_import": "Wiederherstellen",
-  "txt_backup_include_attachments": "Anhänge einschließen",
+  "txt_backup_include_attachments": "Anhänge und Datei-Sends einschließen",
   "txt_backup_export_description": "Laden Sie ein vollständiges Backup-ZIP der Instanz zur manuellen Aufbewahrung herunter.",
   "txt_backup_import_description": "Laden Sie ein zuvor exportiertes Backup-ZIP hoch und stellen Sie es in dieser Instanz wieder her.",
   "txt_backup_exporting": "Exportieren...",
@@ -310,6 +310,11 @@ const de: Record<string, string> = {
   "txt_backup_error_another_backup_or_restore_running": "Eine andere Backup- oder Wiederherstellungsaufgabe wird bereits ausgeführt.",
   "txt_backup_error_another_backup_running": "Eine andere Backup-Aufgabe wird bereits ausgeführt.",
   "txt_backup_error_archive_upload_failed": "Hochladen des Backup-Archivs fehlgeschlagen.",
+  "txt_backup_error_archive_limit": "Die ZIP-Datei überschreitet das Wiederherstellungslimit von {size} MiB. Verwenden Sie ein Remote-Backup, um große Dateien separat zu speichern.",
+  "txt_backup_error_database_limit": "db.json überschreitet das Wiederherstellungslimit von {size} MiB.",
+  "txt_backup_error_entry_limit": "Die ZIP-Datei überschreitet das Wiederherstellungslimit von {count} Dateien. Verwenden Sie ein Remote-Backup, um Dateien separat zu speichern.",
+  "txt_backup_error_blob_size_mismatch": "Die Größe einer heruntergeladenen Datei stimmt nicht mit dem Backup-Manifest überein. Wiederholen Sie das Backup.",
+  "txt_backup_error_send_update_required": "Dieses Backup enthält Send-Dateien. Aktualisieren Sie den Web-Tresor und wiederholen Sie den Export.",
   "txt_backup_error_archive_upload_verification_failed_attempts": "Die Überprüfung des Backup-Uploads ist nach {count} Versuch(en) fehlgeschlagen: {reason}",
   "txt_backup_error_attachment_blob_invalid": "Backup-Anhangs-Blob ist ungültig.",
   "txt_backup_error_attachment_blob_required": "Backup-Anhangs-Blob ist erforderlich.",
@@ -406,9 +411,9 @@ const de: Record<string, string> = {
   "txt_backup_retention_count": "Behalten",
   "txt_backup_retention_count_suffix": "Elemente",
   "txt_backup_retention_count_hint": "Leer lassen, um alle Backup-Dateien zu behalten. Neue Ziele standardmäßig auf 30.",
-  "txt_backup_destination_include_attachments": "Anhänge einschließen",
+  "txt_backup_destination_include_attachments": "Anhänge und Datei-Sends einschließen",
   "txt_backup_include_attachments_help_button": "Hilfe zum Backup von Anhängen",
-  "txt_backup_include_attachments_help": "Anhänge werden inkrementell im Remote-Anhangsordner gespeichert, sodass spätere Backups in der Regel nur neue Dateien hochladen. Das lokale Löschen eines Anhangs entfernt keine früheren Remote-Kopien. Während der Wiederherstellung liest NodeWarden die erforderlichen Dateien aus dem Anhangsordner und überspringt alle Anhänge, die nicht mehr verfügbar sind.",
+  "txt_backup_include_attachments_help": "Text-Sends sind immer enthalten. Mit dieser Option werden Anhänge und Datei-Sends inkrementell im Ordner attachments auf dem Zielserver gesichert. Lokales Löschen behält die entfernten Kopien bei. Bewahren Sie den Ordner für die Wiederherstellung auf.",
   "txt_backup_enable_schedule": "Automatisches tägliches Backup aktivieren",
   "txt_backup_schedule_note": "Der Worker prüft den Zeitplan alle 5 Minuten. Er beginnt zur ausgewählten Zeit in der ausgewählten Zeitzone, wiederholt sich dann im gewählten Stundenintervall und wird jeden Tag ab dieser Startzeit zurückgesetzt.",
   "txt_backup_schedule_disabled": "Deaktiviert",
@@ -445,7 +450,7 @@ const de: Record<string, string> = {
   "txt_backup_no_file_selected": "Keine Backup-Datei ausgewählt",
   "txt_backup_selected_file_name": "Ausgewählte Datei: {name}",
   "txt_backup_replace_confirm_title": "Aktuelle Instanzdaten ersetzen",
-  "txt_backup_replace_confirm_message": "Die aktuelle Instanz enthält bereits Daten. Wiederherstellung fortsetzen und die aktuellen Instanzdaten durch das ausgewählte Backup ersetzen, nachdem die Überprüfung erfolgreich war?",
+  "txt_backup_replace_confirm_message": "Nach der Prüfung ersetzt das Backup die aktuellen Instanzdaten. Beim Wiederherstellen von Sends können alte Links wieder aktiv und aktuelle Links ungültig werden. Fortfahren?",
   "txt_backup_clear_and_import": "Ersetzen und Importieren",
   "txt_backup_clear_and_restore": "Ersetzen und Wiederherstellen",
   "txt_access_count": "Aufrufe",
@@ -1104,6 +1109,8 @@ const de: Record<string, string> = {
   "txt_uri_match_starts_with": "Beginnt mit",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Benutzer",
+  "txt_vault_sync_failed": "Der Tresor konnte nicht synchronisiert werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+  "txt_changes_saved_sync_failed": "Die Änderungen wurden gespeichert. Die Synchronisierung des Tresors ist fehlgeschlagen. Bitte versuchen Sie es erneut.",
   "txt_vault_synced": "Tresor synchronisiert",
   "txt_verification_code": "Bestätigungscode",
   "txt_verify": "Verifizieren",
@@ -1162,6 +1169,8 @@ const de: Record<string, string> = {
   "txt_import_failed_attachments_title": "{count} Anhang/Anhänge wurden nicht importiert:",
   "txt_import_attachment_target_not_found": "Passender importierter Eintrag nicht gefunden.",
   "txt_upload_attachment_failed": "Hochladen des Anhangs fehlgeschlagen.",
+  "txt_item_saved_uploads_failed": "Eintrag gespeichert. Du kannst die {count} fehlgeschlagenen Anhang-Uploads wiederholen.",
+  "txt_retry_failed_uploads": "Fehlgeschlagene Uploads wiederholen",
   "txt_import_file_password_required": "Bitte geben Sie das Dateipasswort ein.",
   "txt_import_invalid_zip_password": "Ungültiges ZIP-Passwort.",
   "txt_export_completed": "Export abgeschlossen",
@@ -1204,6 +1213,7 @@ const de: Record<string, string> = {
   "txt_invalid_encrypted_export": "Ungültige verschlüsselte Exportdatei.",
   "txt_export_belongs_to_another_account": "Dieser verschlüsselte Export gehört zu einem anderen Konto.",
   "txt_invalid_argon2id_params": "Ungültige Argon2id-Parameter in der Exportdatei.",
+  "txt_account_kdf_invalid": "Die Einstellungen zur Schlüsselableitung für dieses Konto sind ungültig oder werden nicht unterstützt.",
   "txt_unsupported_kdf_type": "Nicht unterstützter kdfType: {type}",
   "txt_invalid_file_password": "Ungültiges Dateipasswort.",
   "txt_failed_to_map_attachments": "Fehler beim Zuordnen von {count} Anhang/Anhänge zu importierten Einträgen.",
@@ -1460,7 +1470,9 @@ const de: Record<string, string> = {
 };
 
 Object.assign(de, {
-  "nav_password_security": "Passwortsicherheit", "txt_password_security": "Passwort-Sicherheitsprüfung", "txt_password_security_privacy": "Passwörter werden lokal geprüft. Erst nach dem Start wird nur ein anonymer Hash-Präfix an die Leckdatenbank gesendet.", "txt_check_password_security": "Prüfung starten", "txt_checking_password_security": "Prüfung läuft", "txt_recheck_password_security": "Erneut prüfen", "txt_password_security_ready": "Ihr Tresor ist für eine Sicherheitsprüfung bereit.", "txt_password_security_no_login": "Es gibt keine Login-Passwörter zu prüfen.", "txt_password_security_manual": "Die Prüfung startet nur auf Ihre Anfrage. Ergebnisse bleiben nur auf dieser Seite.", "txt_password_security_no_login_help": "Fügen Sie einen Login-Eintrag mit Passwort hinzu und prüfen Sie ihn anschließend hier.", "txt_exposed_passwords": "Geleakt", "txt_reused_passwords": "Wiederverwendet", "txt_weak_passwords": "Schwach", "txt_passwords_checked": "Geprüft", "txt_password_security_unavailable": "{count} Passwortprüfungen konnten die Leckdatenbank nicht erreichen. Sie werden nicht als sicher markiert.", "txt_password_security_not_checked": "Nicht geprüft", "txt_password_exposed_count": "In {count} Lecks gefunden", "txt_password_reused_count": "{count}-mal verwendet", "txt_weak_password": "Schwaches Passwort", "txt_no_password_risks": "Keine Passwortrisiken gefunden", "txt_open_vault": "Tresor öffnen", "txt_check_password_breach": "Leck prüfen", "txt_password_not_found_in_breaches": "Nicht in der Leckdatenbank gefunden", "txt_password_security_check_failed": "Die Leckprüfung konnte nicht abgeschlossen werden."
+  "nav_password_security": "Passwortsicherheit", "txt_password_security": "Passwort-Sicherheitsprüfung", "txt_password_security_privacy": "Passwörter werden lokal geprüft. Erst nach dem Start wird nur ein anonymer Hash-Präfix an die Leckdatenbank gesendet.", "txt_check_password_security": "Prüfung starten", "txt_checking_password_security": "Prüfung läuft", "txt_recheck_password_security": "Alle erneut prüfen", "txt_password_security_ready": "Ihr Tresor ist für eine Sicherheitsprüfung bereit.", "txt_password_security_no_login": "Es gibt keine Login-Passwörter zu prüfen.", "txt_password_security_manual": "Die Onlineprüfung startet nur auf Wunsch. Ergebnisse für unveränderte Passwörter bleiben erhalten, bis Sie den Tresor sperren, sich abmelden oder die Seite neu laden.",
+  "txt_password_security_pending": "Für {count} Passwörter steht die Prüfung auf Datenlecks noch aus.",
+  "txt_password_security_scan_pending": "Übrige Passwörter prüfen", "txt_password_security_no_login_help": "Fügen Sie einen Login-Eintrag mit Passwort hinzu und prüfen Sie ihn anschließend hier.", "txt_exposed_passwords": "Geleakt", "txt_reused_passwords": "Wiederverwendet", "txt_weak_passwords": "Schwach", "txt_passwords_checked": "Geprüft", "txt_password_security_unavailable": "{count} Passwortprüfungen konnten die Leckdatenbank nicht erreichen. Sie werden nicht als sicher markiert.", "txt_password_security_not_checked": "Nicht geprüft", "txt_password_exposed_count": "In {count} Lecks gefunden", "txt_password_reused_count": "{count}-mal verwendet", "txt_weak_password": "Schwaches Passwort", "txt_no_password_risks": "Keine Passwortrisiken gefunden", "txt_open_vault": "Tresor öffnen", "txt_check_password_breach": "Leck prüfen", "txt_password_not_found_in_breaches": "Nicht in der Leckdatenbank gefunden", "txt_password_security_check_failed": "Die Leckprüfung konnte nicht abgeschlossen werden."
 });
 
 Object.assign(de, { "txt_password_security_last_checked": "Zuletzt überprüft: {value}" });

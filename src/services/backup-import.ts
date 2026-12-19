@@ -1,8 +1,10 @@
 import type { Env, User } from '../types';
-import { KV_MAX_OBJECT_BYTES, deleteBlobObject, getAttachmentObjectKey, getBlobStorageKind, putBlobObject } from './blob-store';
+import { KV_MAX_OBJECT_BYTES, deleteBlobObject, getAttachmentObjectKey, getBlobObject, getBlobStorageKind, putBlobObject } from './blob-store';
 import { BACKUP_SETTINGS_CONFIG_KEY, normalizeImportedBackupSettingsValue } from './backup-config';
 import { YUBICO_BOOTSTRAP_CLAIM_CONFIG_KEY } from './yubico-config';
 import {
+  BACKUP_SEND_COLUMNS,
+  backupSendFile,
   type BackupManifestAttachmentBlob,
   type BackupPayload,
   isSafeBackupAttachmentBlobName,
@@ -31,6 +33,7 @@ type BackupTableName =
   | 'webauthn_credentials'
   | 'folders'
   | 'ciphers'
+  | 'sends'
   | 'attachments';
 
 const BACKUP_TABLES: BackupTableName[] = [
@@ -42,6 +45,7 @@ const BACKUP_TABLES: BackupTableName[] = [
   'folders',
   'ciphers',
   'attachments',
+  'sends',
 ];
 
 function shadowTableName(table: BackupTableName): string {
@@ -60,6 +64,8 @@ export interface BackupImportResultBody {
     ciphers: number;
     attachments: number;
     attachmentFiles: number;
+    sends: number;
+    sendFiles: number;
   };
   skipped: {
     reason: string | null;
@@ -110,14 +116,46 @@ function buildShadowTableCreateSql(createSql: string, table: BackupTableName): s
   return next;
 }
 
-async function resetRestoreArtifacts(db: D1Database): Promise<void> {
-  const dropStatements = BACKUP_TABLES
-    .slice()
-    .reverse()
+function dropRestoreTables(db: D1Database): D1PreparedStatement[] {
+  const statements = BACKUP_TABLES.slice().reverse()
     .map((table) => db.prepare(`DROP TABLE IF EXISTS ${shadowTableName(table)}`));
-  if (dropStatements.length) {
-    await db.batch(dropStatements);
+  statements.push(db.prepare('DROP TABLE IF EXISTS vault_versions__restore'));
+  return statements;
+}
+
+// Local uploads and remote jobs share the shadow tables. Acquire ownership in
+// the same batch that clears stale staging data. Expire abandoned jobs after
+// ten minutes, matching the remote runner's lease.
+const RESTORE_LEASE_SECONDS = 600;
+async function acquireRestore(db: D1Database, replaceExisting: boolean): Promise<string> {
+  const token = crypto.randomUUID();
+  try {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS restore_guard (
+        slot INTEGER PRIMARY KEY, token TEXT NOT NULL, expires INTEGER NOT NULL,
+        owned INTEGER NOT NULL DEFAULT 1 CONSTRAINT restore_owner CHECK (owned = 1),
+        unchanged INTEGER NOT NULL DEFAULT 1 CONSTRAINT restore_target_unchanged CHECK (unchanged = 1)
+      )`),
+      db.prepare('DELETE FROM restore_guard WHERE expires <= unixepoch()'),
+      db.prepare('INSERT INTO restore_guard (slot, token, expires) VALUES (1, ?, unixepoch() + ?)')
+        .bind(token, RESTORE_LEASE_SECONDS),
+      ...dropRestoreTables(db),
+      ...(replaceExisting ? [db.prepare(`CREATE TABLE vault_versions__restore AS ${VAULT_VERSIONS}`)] : []),
+    ]);
+  } catch (error) {
+    if (String(error).includes('restore_guard.slot')) throw new Error('Another backup restore is already in progress');
+    throw error;
   }
+  return token;
+}
+
+function renewRestore(db: D1Database, token: string): D1PreparedStatement {
+  return db.prepare('UPDATE restore_guard SET owned = (token = ?), expires = unixepoch() + ?')
+    .bind(token, RESTORE_LEASE_SECONDS);
+}
+
+async function releaseRestore(db: D1Database, token: string): Promise<void> {
+  await db.batch([renewRestore(db, token), ...dropRestoreTables(db), db.prepare('DROP TABLE restore_guard')]);
 }
 
 async function createShadowTables(db: D1Database): Promise<void> {
@@ -143,18 +181,59 @@ async function validateShadowTableCounts(
   }));
 }
 
-async function swapShadowTablesIntoPlace(db: D1Database): Promise<void> {
-  const statements: D1PreparedStatement[] = [];
-  // Commit by replacing live table contents from validated shadow tables.
-  // This avoids D1 schema-rename edge cases while keeping current data intact
-  // until the final batch succeeds.
-  for (const sql of buildResetImportTargetStatements(db)) {
-    statements.push(sql);
+// Older backups have no Send table. Backups made without attachments also
+// omit file Sends. Keep those live rows in the same guarded swap, but only
+// when their original owner and wrapped vault key can be carried forward.
+async function stageExcludedSends(db: D1Database, payload: BackupPayload): Promise<number> {
+  if (payload.db.sends && payload.manifest.includes.attachments) return 0;
+  const condition = payload.db.sends ? 'WHERE s.type = 1' : '';
+  const counts = await db.prepare(`SELECT COUNT(*) AS total, COUNT(restored.id) AS compatible
+    FROM sends s JOIN users u ON u.id = s.user_id
+    LEFT JOIN users__restore restored ON restored.id = u.id AND restored.key = u.key
+    ${condition}`).first<{ total: number; compatible: number }>();
+  if (!counts?.total) return 0;
+  if (counts.compatible !== counts.total) {
+    throw new Error('Backup replacement aborted because existing Sends cannot be preserved for the restored accounts');
   }
+  await db.prepare(`INSERT INTO sends__restore SELECT s.* FROM sends s ${condition}`).run();
+  return counts.total;
+}
+
+const FRESH_REQUIRED = 'Backup import requires a fresh instance with no vault or send data';
+// Keep this compound query within D1's five-term limit. Attachments have
+// no revision column, so include their metadata in the comparison.
+const VAULT_VERSIONS = `
+  SELECT 'cipher' AS kind, id, updated_at AS version FROM ciphers
+  UNION ALL SELECT 'folder', id, updated_at FROM folders
+  UNION ALL SELECT 'send', id, updated_at FROM sends
+  UNION ALL SELECT 'attachment', id, json_array(cipher_id, file_name, size, size_name, key) FROM attachments
+  UNION ALL SELECT 'user', u.id, json_array(u.updated_at, r.revision_date)
+    FROM users u LEFT JOIN user_revisions r ON r.user_id = u.id`;
+
+async function swapShadowTablesIntoPlace(db: D1Database, replaceExisting: boolean, token: string): Promise<void> {
+  // The check and destructive writes must share one D1 batch. A failed CHECK
+  // rolls back the entire batch before any live data can be lost.
+  const unchanged = replaceExisting
+    ? `NOT EXISTS (SELECT * FROM (${VAULT_VERSIONS}) EXCEPT SELECT * FROM vault_versions__restore)
+       AND NOT EXISTS (SELECT * FROM vault_versions__restore EXCEPT SELECT * FROM (${VAULT_VERSIONS}))`
+    : `NOT EXISTS (SELECT 1 FROM ciphers) AND NOT EXISTS (SELECT 1 FROM folders)
+       AND NOT EXISTS (SELECT 1 FROM sends) AND NOT EXISTS (SELECT 1 FROM attachments)`;
+  const statements = [
+    renewRestore(db, token),
+    db.prepare(`UPDATE restore_guard SET unchanged = ${unchanged}`),
+    ...buildResetImportTargetStatements(db),
+  ];
   for (const table of BACKUP_TABLES) {
     statements.push(db.prepare(`INSERT INTO ${table} SELECT * FROM ${shadowTableName(table)}`));
   }
-  await db.batch(statements);
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    if (String(error).includes('restore_target_unchanged')) {
+      throw new Error(replaceExisting ? 'Vault changed during backup restore. Please retry.' : FRESH_REQUIRED);
+    }
+    throw error;
+  }
 }
 
 async function ensureImportTargetIsFresh(db: D1Database): Promise<void> {
@@ -166,12 +245,13 @@ async function ensureImportTargetIsFresh(db: D1Database): Promise<void> {
   ]);
   const total = counts.reduce((sum, row) => sum + Number(row?.count || 0), 0);
   if (total > 0) {
-    throw new Error('Backup import requires a fresh instance with no vault or send data');
+    throw new Error(FRESH_REQUIRED);
   }
 }
 
 function buildResetImportTargetStatements(db: D1Database): D1PreparedStatement[] {
   return [
+    'DELETE FROM sends',
     'DELETE FROM attachments',
     'DELETE FROM ciphers',
     'DELETE FROM folders',
@@ -197,6 +277,9 @@ async function collectCurrentBlobKeys(db: D1Database): Promise<Set<string>> {
     if (!cipherId || !attachmentId) continue;
     keys.add(getAttachmentObjectKey(cipherId, attachmentId));
   }
+  for (const row of await queryRows(db, 'SELECT id, data FROM sends WHERE type = 1')) {
+    keys.add(backupSendFile(row).blobName);
+  }
   return keys;
 }
 
@@ -221,7 +304,7 @@ interface PreparedBackupImportPayload {
 
 interface AttachmentRestoreResult {
   imported: number;
-  restoredAttachments: SqlRow[];
+  skippedRows: SqlRow[];
   skipped: BackupImportSkipSummary;
 }
 
@@ -317,8 +400,9 @@ async function importPreparedBackupRows(db: D1Database, payload: BackupPayload['
       archived_at: row.archived_at ?? null,
     })),
     attachments: cloneRows(payload.attachments || []),
+    sends: cloneRows(payload.sends || []),
   };
-  await importBackupRows(db, preparedDb, true);
+  await importBackupRows(db, preparedDb);
   return preparedDb;
 }
 
@@ -425,50 +509,6 @@ async function runInsertBatch(db: D1Database, table: string, statements: D1Prepa
   }
 }
 
-async function restoreBlobFiles(env: Env, db: BackupPayload['db'], files: Record<string, Uint8Array>): Promise<AttachmentRestoreResult> {
-  const restoredAttachments: SqlRow[] = [];
-  const skippedItems: BackupImportSkipSummary['items'] = [];
-
-  for (const row of db.attachments || []) {
-    const cipherId = String(row.cipher_id || '').trim();
-    const attachmentId = String(row.id || '').trim();
-    if (!cipherId || !attachmentId) continue;
-    const key = `attachments/${cipherId}/${attachmentId}.bin`;
-    const bytes = files[key];
-    if (!bytes) {
-      skippedItems.push({
-        kind: 'attachment',
-        path: key,
-        sizeBytes: Number(row.size || 0) || 0,
-      });
-      continue;
-    }
-    try {
-      await putBlobObject(env, getAttachmentObjectKey(cipherId, attachmentId), bytes, {
-        size: bytes.byteLength,
-        contentType: 'application/octet-stream',
-      });
-      restoredAttachments.push(row);
-    } catch {
-      skippedItems.push({
-        kind: 'attachment',
-        path: key,
-        sizeBytes: bytes.byteLength,
-      });
-    }
-  }
-
-  return {
-    imported: restoredAttachments.length,
-    restoredAttachments,
-    skipped: {
-      reason: skippedItems.length ? ATTACHMENT_RESTORE_FAILED_REASON : null,
-      attachments: skippedItems.length,
-      items: skippedItems,
-    },
-  };
-}
-
 function buildAttachmentBlobLookup(manifest: BackupPayload['manifest']): Map<string, BackupManifestAttachmentBlob> {
   const lookup = new Map<string, BackupManifestAttachmentBlob>();
   for (const item of manifest.attachmentBlobs || []) {
@@ -486,12 +526,11 @@ function buildAttachmentBlobLookup(manifest: BackupPayload['manifest']): Map<str
   return lookup;
 }
 
-async function prepareRemoteAttachmentPayload(
+function prepareRemoteAttachmentPayload(
   env: Env,
   payload: BackupPayload,
-  files: Record<string, Uint8Array>,
-  source: RemoteAttachmentSource
-): Promise<PreparedBackupImportPayload> {
+  files: Record<string, Uint8Array>
+): PreparedBackupImportPayload {
   const manifestLookup = buildAttachmentBlobLookup(payload.manifest);
   const storageKind = getBlobStorageKind(env);
   const nextAttachments: SqlRow[] = [];
@@ -542,9 +581,9 @@ async function prepareRemoteAttachmentPayload(
   return result;
 }
 
-async function removeAttachmentRows(db: D1Database, attachmentRows: SqlRow[], useShadowTable: boolean = false): Promise<void> {
+async function removeSkippedShadowRows(db: D1Database, attachmentRows: SqlRow[]): Promise<void> {
   if (!attachmentRows.length) return;
-  const tableName = useShadowTable ? shadowTableName('attachments') : 'attachments';
+  const tableName = shadowTableName('attachments');
   const statements = attachmentRows
     .map((row) => {
       const attachmentId = String(row.id || '').trim();
@@ -557,60 +596,103 @@ async function removeAttachmentRows(db: D1Database, attachmentRows: SqlRow[], us
   await db.batch(statements);
 }
 
-async function restoreRemoteAttachmentFiles(
+class AttachmentConflictError extends Error {}
+
+// Attachment uploads are immutable. The object store cannot participate in
+// the D1 transaction, so never overwrite an existing file while staging a restore.
+async function reuseExistingAttachment(env: Env, key: string, bytes: Uint8Array): Promise<boolean> {
+  const existing = await getBlobObject(env, key);
+  if (!existing) return false;
+  const reader = existing.body?.getReader();
+  if (reader) {
+    let offset = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (offset === bytes.length) return true;
+        break;
+      }
+      const chunk: Uint8Array = value;
+      if (!chunk.every((byte, index) => byte === bytes[offset + index])) {
+        await reader.cancel();
+        break;
+      }
+      offset += chunk.length;
+    }
+  }
+  throw new AttachmentConflictError('Existing attachment differs from backup. Restore to an empty instance to preserve both files.');
+}
+
+async function stageBackupFile(env: Env, key: string, bytes: Uint8Array, writtenKeys: Set<string>): Promise<void> {
+  if (await reuseExistingAttachment(env, key, bytes)) return;
+  await putBlobObject(env, key, bytes, { size: bytes.byteLength, contentType: 'application/octet-stream' });
+  writtenKeys.add(key);
+}
+
+async function restoreAttachmentFiles(
   env: Env,
   payload: BackupPayload,
   files: Record<string, Uint8Array>,
-  source: RemoteAttachmentSource
-): Promise<{
-  imported: number;
-  skipped: BackupImportSkipSummary;
-  restoredAttachments: SqlRow[];
-}> {
-  const manifestLookup = buildAttachmentBlobLookup(payload.manifest);
-  const restoredAttachments: SqlRow[] = [];
+  writtenKeys: Set<string>,
+  token: string,
+  replaceExisting: boolean,
+  remote?: RemoteAttachmentSource
+): Promise<AttachmentRestoreResult> {
+  const manifestLookup = remote ? buildAttachmentBlobLookup(payload.manifest) : null;
+  const skippedRows: SqlRow[] = [];
   const skippedItems: BackupImportSkipSummary['items'] = [];
 
-  for (const row of payload.db.attachments || []) {
-    const cipherId = String(row.cipher_id || '').trim();
-    const attachmentId = String(row.id || '').trim();
-    const inlinePath = `attachments/${cipherId}/${attachmentId}.bin`;
-    const ref = manifestLookup.get(`${cipherId}/${attachmentId}`);
-    if (!ref && !files[inlinePath]) {
-      skippedItems.push({
-        kind: 'attachment',
-        path: `attachments/${cipherId}/${attachmentId}`,
-        sizeBytes: Number(row.size || 0) || 0,
-      });
-      continue;
+  let renewedAt = 0;
+  for (const row of payload.db.attachments) {
+    const key = attachmentRowKey(row);
+    const inlinePath = `attachments/${key}.bin`;
+    const ref = manifestLookup?.get(key);
+    const path = ref ? `attachments/${ref.blobName}` : inlinePath;
+    const bytes = files[inlinePath] || (ref && remote ? await remote.loadAttachment(ref.blobName) : null);
+    if (Date.now() - renewedAt >= 60_000) {
+      await renewRestore(env.DB, token).run();
+      renewedAt = Date.now();
     }
-    const bytes = files[inlinePath] || (ref ? await source.loadAttachment(ref.blobName) : null);
-    if (!bytes) {
-      skippedItems.push({
-        kind: 'attachment',
-        path: ref ? `attachments/${ref.blobName}` : inlinePath,
-        sizeBytes: ref?.sizeBytes || Number(row.size || 0) || 0,
-      });
+    const sizeBytes = Number(row.size);
+    if (!bytes || bytes.byteLength !== sizeBytes) {
+      if (replaceExisting) throw new Error('Backup replacement aborted because an attachment is missing or incomplete');
+      skippedRows.push(row);
+      skippedItems.push({ kind: 'attachment', path, sizeBytes });
       continue;
     }
     try {
-      await putBlobObject(env, getAttachmentObjectKey(cipherId, attachmentId), bytes, {
-        size: bytes.byteLength,
-        contentType: 'application/octet-stream',
-      });
-      restoredAttachments.push(row);
-    } catch {
-      skippedItems.push({
-        kind: 'attachment',
-        path: ref ? `attachments/${ref.blobName}` : inlinePath,
-        sizeBytes: bytes.byteLength,
-      });
+      await stageBackupFile(env, key, bytes, writtenKeys);
+    } catch (error) {
+      if (replaceExisting) {
+        if (error instanceof AttachmentConflictError) throw error;
+        throw new Error('Backup replacement aborted because an attachment could not be restored', { cause: error });
+      }
+      skippedRows.push(row);
+      skippedItems.push({ kind: 'attachment', path, sizeBytes });
     }
   }
 
+  // A Send pointing at a missing file would create a broken public share.
+  // Never commit the metadata unless its immutable object is available.
+  for (const file of payload.manifest.sendFileBlobs || []) {
+    const kind = getBlobStorageKind(env);
+    if (!kind || (kind === 'kv' && file.sizeBytes > KV_MAX_OBJECT_BYTES)) {
+      throw new Error('Send file cannot be restored to the configured storage');
+    }
+    const bytes = files[`${file.blobName}.bin`] ?? await remote?.loadAttachment(file.blobName);
+    if (!bytes || bytes.byteLength !== file.sizeBytes) {
+      throw new Error('Backup restore aborted because a Send file is missing or incomplete');
+    }
+    if (Date.now() - renewedAt >= 60_000) {
+      await renewRestore(env.DB, token).run();
+      renewedAt = Date.now();
+    }
+    await stageBackupFile(env, file.blobName, bytes, writtenKeys);
+  }
+
   return {
-    imported: restoredAttachments.length,
-    restoredAttachments,
+    imported: payload.db.attachments.length - skippedRows.length,
+    skippedRows,
     skipped: {
       reason: skippedItems.length ? ATTACHMENT_RESTORE_FAILED_REASON : null,
       attachments: skippedItems.length,
@@ -626,8 +708,8 @@ async function cleanupOrphanedBlobFiles(env: Env, beforeKeys: Set<string>, after
   }
 }
 
-async function importBackupRows(db: D1Database, payload: BackupPayload['db'], useShadowTables: boolean = false): Promise<void> {
-  const tableName = (table: BackupTableName): string => (useShadowTables ? shadowTableName(table) : table);
+async function importBackupRows(db: D1Database, payload: BackupPayload['db']): Promise<void> {
+  const tableName = shadowTableName;
   await runInsertBatch(
     db,
     tableName('config'),
@@ -686,6 +768,11 @@ async function importBackupRows(db: D1Database, payload: BackupPayload['db'], us
   );
   await runInsertBatch(
     db,
+    tableName('sends'),
+    buildInsertStatements(db, tableName('sends'), BACKUP_SEND_COLUMNS, payload.sends || [])
+  );
+  await runInsertBatch(
+    db,
     tableName('attachments'),
     buildInsertStatements(db, tableName('attachments'), ['id', 'cipher_id', 'file_name', 'size', 'size_name', 'key'], payload.attachments || [])
   );
@@ -703,132 +790,7 @@ export async function importBackupArchiveBytes(
   validateBackupPayloadContents(parsed.payload, parsed.files);
   const prepared = prepareImportPayloadForTarget(env, parsed.payload, parsed.files);
 
-  try {
-    await ensureImportTargetIsFresh(env.DB);
-  } catch (error) {
-    if (!replaceExisting) {
-      throw error instanceof Error ? error : new Error('Backup import requires a fresh instance');
-    }
-  }
-
-  await resetRestoreArtifacts(env.DB);
-  const previousBlobKeys = replaceExisting ? await collectCurrentBlobKeys(env.DB) : new Set<string>();
-  try {
-    await progress?.({
-      source: 'local',
-      step: 'local_create_shadow',
-      fileName,
-      stageTitle: 'txt_backup_restore_progress_local_shadow_title',
-      stageDetail: 'txt_backup_restore_progress_local_shadow_detail',
-      replaceExisting,
-    });
-    await createShadowTables(env.DB);
-    await progress?.({
-      source: 'local',
-      step: 'local_import_data',
-      fileName,
-      stageTitle: 'txt_backup_restore_progress_local_data_title',
-      stageDetail: 'txt_backup_restore_progress_local_data_detail',
-      replaceExisting,
-    });
-    const db = await importPreparedBackupRows(env.DB, prepared.payload.db, env);
-    await validateShadowTableCounts(env.DB, {
-      config: (db.config || []).length,
-      users: (db.users || []).length,
-      domain_settings: (db.domain_settings || []).length,
-      user_revisions: (db.user_revisions || []).length,
-      webauthn_credentials: (db.webauthn_credentials || []).length,
-      folders: (db.folders || []).length,
-      ciphers: (db.ciphers || []).length,
-      attachments: (db.attachments || []).length,
-    });
-
-    await progress?.({
-      source: 'local',
-      step: 'local_restore_files',
-      fileName,
-      stageTitle: 'txt_backup_restore_progress_local_files_title',
-      stageDetail: 'txt_backup_restore_progress_local_files_detail',
-      replaceExisting,
-    });
-    const restored = await restoreBlobFiles(env, db, parsed.files);
-    const restoredAttachmentKeys = new Set((restored.restoredAttachments || []).map(attachmentRowKey));
-    const failedRestoreRows = (db.attachments || []).filter((row) => !restoredAttachmentKeys.has(attachmentRowKey(row)));
-    await removeAttachmentRows(env.DB, failedRestoreRows, true).catch(() => undefined);
-    await validateShadowTableCounts(env.DB, {
-      config: (db.config || []).length,
-      users: (db.users || []).length,
-      domain_settings: (db.domain_settings || []).length,
-      user_revisions: (db.user_revisions || []).length,
-      webauthn_credentials: (db.webauthn_credentials || []).length,
-      folders: (db.folders || []).length,
-      ciphers: (db.ciphers || []).length,
-      attachments: restored.restoredAttachments.length,
-    });
-    await progress?.({
-      source: 'local',
-      step: 'local_finalize',
-      fileName,
-      stageTitle: 'txt_backup_restore_progress_local_finalize_title',
-      stageDetail: 'txt_backup_restore_progress_local_finalize_detail',
-      replaceExisting,
-    });
-    await swapShadowTablesIntoPlace(env.DB);
-    await resetRestoreArtifacts(env.DB).catch(() => undefined);
-    if (replaceExisting && previousBlobKeys.size) {
-      const nextBlobKeys = await collectCurrentBlobKeys(env.DB).catch(() => null);
-      if (nextBlobKeys) {
-        await cleanupOrphanedBlobFiles(env, previousBlobKeys, nextBlobKeys).catch(() => undefined);
-      }
-    }
-
-    await progress?.({
-      source: 'local',
-      step: 'local_complete',
-      fileName,
-      stageTitle: 'txt_backup_restore_progress_local_finalize_title',
-      stageDetail: 'txt_backup_restore_progress_local_finalize_detail',
-      replaceExisting,
-      done: true,
-      ok: true,
-    });
-    return {
-      auditActorUserId: (db.users || []).some((row) => String(row.id || '').trim() === actorUserId) ? actorUserId : null,
-      result: {
-        object: 'instance-backup-import',
-        imported: {
-          config: (db.config || []).length,
-          users: (db.users || []).length,
-          domainSettings: (db.domain_settings || []).length,
-          userRevisions: (db.user_revisions || []).length,
-          webauthnCredentials: (db.webauthn_credentials || []).length,
-          folders: (db.folders || []).length,
-          ciphers: (db.ciphers || []).length,
-          attachments: restored.restoredAttachments.length,
-          attachmentFiles: restored.imported,
-        },
-        skipped: {
-          reason: restored.skipped.reason || prepared.skipped.reason,
-          attachments: prepared.skipped.attachments + restored.skipped.attachments,
-          items: [...prepared.skipped.items, ...restored.skipped.items],
-        },
-      },
-    };
-  } catch (error) {
-    await progress?.({
-      source: 'local',
-      step: 'local_failed',
-      fileName,
-      stageTitle: 'txt_backup_restore_progress_local_finalize_title',
-      stageDetail: 'txt_backup_restore_progress_local_finalize_detail',
-      replaceExisting,
-      done: true,
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    await resetRestoreArtifacts(env.DB).catch(() => undefined);
-    throw error;
-  }
+  return restorePreparedBackup(env, actorUserId, replaceExisting, prepared, parsed.files, fileName, progress);
 }
 
 export async function importRemoteBackupArchiveBytes(
@@ -841,39 +803,52 @@ export async function importRemoteBackupArchiveBytes(
   fileName: string = 'nodewarden_backup.zip'
 ): Promise<BackupImportExecutionResult> {
   const parsed = parseBackupArchive(archiveBytes, { allowExternalAttachmentBlobs: true });
-  const preparedRemote = await prepareRemoteAttachmentPayload(env, parsed.payload, parsed.files, source);
-  validateBackupPayloadContents(preparedRemote.payload, parsed.files, { allowExternalAttachmentBlobs: true });
+  const prepared = prepareRemoteAttachmentPayload(env, parsed.payload, parsed.files);
+  validateBackupPayloadContents(prepared.payload, parsed.files, { allowExternalAttachmentBlobs: true });
 
-  try {
-    await ensureImportTargetIsFresh(env.DB);
-  } catch (error) {
-    if (!replaceExisting) {
-      throw error instanceof Error ? error : new Error('Backup import requires a fresh instance');
-    }
+  return restorePreparedBackup(env, actorUserId, replaceExisting, prepared, parsed.files, fileName, progress, source);
+}
+
+async function restorePreparedBackup(
+  env: Env,
+  actorUserId: string,
+  replaceExisting: boolean,
+  prepared: PreparedBackupImportPayload,
+  files: Record<string, Uint8Array>,
+  fileName: string,
+  progress?: BackupRestoreProgressReporter,
+  remote?: RemoteAttachmentSource
+): Promise<BackupImportExecutionResult> {
+  const source = remote ? 'remote' : 'local';
+  if (!replaceExisting) await ensureImportTargetIsFresh(env.DB);
+  if (replaceExisting && prepared.skipped.attachments) {
+    throw new Error(`Backup replacement aborted because some attachments cannot be restored: ${prepared.skipped.reason}`);
   }
 
-  await resetRestoreArtifacts(env.DB);
-  const previousBlobKeys = replaceExisting ? await collectCurrentBlobKeys(env.DB) : new Set<string>();
+  const token = await acquireRestore(env.DB, replaceExisting);
+  const writtenKeys = new Set<string>();
   try {
+    const previousBlobKeys = replaceExisting ? await collectCurrentBlobKeys(env.DB) : new Set<string>();
     await progress?.({
-      source: 'remote',
-      step: 'remote_create_shadow',
+      source,
+      step: `${source}_create_shadow`,
       fileName,
-      stageTitle: 'txt_backup_restore_progress_remote_shadow_title',
-      stageDetail: 'txt_backup_restore_progress_remote_shadow_detail',
+      stageTitle: `txt_backup_restore_progress_${source}_shadow_title`,
+      stageDetail: `txt_backup_restore_progress_${source}_shadow_detail`,
       replaceExisting,
     });
     await createShadowTables(env.DB);
     await progress?.({
-      source: 'remote',
-      step: 'remote_import_data',
+      source,
+      step: `${source}_import_data`,
       fileName,
-      stageTitle: 'txt_backup_restore_progress_remote_data_title',
-      stageDetail: 'txt_backup_restore_progress_remote_data_detail',
+      stageTitle: `txt_backup_restore_progress_${source}_data_title`,
+      stageDetail: `txt_backup_restore_progress_${source}_data_detail`,
       replaceExisting,
     });
-    const db = await importPreparedBackupRows(env.DB, preparedRemote.payload.db, env);
-    await validateShadowTableCounts(env.DB, {
+    const db = await importPreparedBackupRows(env.DB, prepared.payload.db, env);
+    const preservedSends = replaceExisting ? await stageExcludedSends(env.DB, prepared.payload) : 0;
+    const counts = {
       config: (db.config || []).length,
       users: (db.users || []).length,
       domain_settings: (db.domain_settings || []).length,
@@ -882,41 +857,33 @@ export async function importRemoteBackupArchiveBytes(
       folders: (db.folders || []).length,
       ciphers: (db.ciphers || []).length,
       attachments: (db.attachments || []).length,
-    });
+      sends: (db.sends || []).length + preservedSends,
+    };
+    await validateShadowTableCounts(env.DB, counts);
 
     await progress?.({
-      source: 'remote',
-      step: 'remote_restore_files',
+      source,
+      step: `${source}_restore_files`,
       fileName,
-      stageTitle: 'txt_backup_restore_progress_remote_files_title',
-      stageDetail: 'txt_backup_restore_progress_remote_files_detail',
+      stageTitle: `txt_backup_restore_progress_${source}_files_title`,
+      stageDetail: `txt_backup_restore_progress_${source}_files_detail`,
       replaceExisting,
     });
-    const restored = await restoreRemoteAttachmentFiles(env, preparedRemote.payload, parsed.files, source);
-    const restoredAttachmentKeys = new Set((restored.restoredAttachments || []).map(attachmentRowKey));
-    const failedRestoreRows = (db.attachments || []).filter((row) => !restoredAttachmentKeys.has(attachmentRowKey(row)));
-    await removeAttachmentRows(env.DB, failedRestoreRows, true).catch(() => undefined);
-    await validateShadowTableCounts(env.DB, {
-      config: (db.config || []).length,
-      users: (db.users || []).length,
-      domain_settings: (db.domain_settings || []).length,
-      user_revisions: (db.user_revisions || []).length,
-      webauthn_credentials: (db.webauthn_credentials || []).length,
-      folders: (db.folders || []).length,
-      ciphers: (db.ciphers || []).length,
-      attachments: restored.restoredAttachments.length,
-    });
+    const restored = await restoreAttachmentFiles(env, prepared.payload, files, writtenKeys, token, replaceExisting, remote);
+    if (restored.skippedRows.length) {
+      await removeSkippedShadowRows(env.DB, restored.skippedRows);
+      await validateShadowTableCounts(env.DB, { ...counts, attachments: restored.imported });
+    }
     await progress?.({
-      source: 'remote',
-      step: 'remote_finalize',
+      source,
+      step: `${source}_finalize`,
       fileName,
-      stageTitle: 'txt_backup_restore_progress_remote_finalize_title',
-      stageDetail: 'txt_backup_restore_progress_remote_finalize_detail',
+      stageTitle: `txt_backup_restore_progress_${source}_finalize_title`,
+      stageDetail: `txt_backup_restore_progress_${source}_finalize_detail`,
       replaceExisting,
     });
-    await swapShadowTablesIntoPlace(env.DB);
-    await resetRestoreArtifacts(env.DB).catch(() => undefined);
-
+    await swapShadowTablesIntoPlace(env.DB, replaceExisting, token);
+    writtenKeys.clear();
     if (replaceExisting && previousBlobKeys.size) {
       const nextBlobKeys = await collectCurrentBlobKeys(env.DB).catch(() => null);
       if (nextBlobKeys) {
@@ -925,20 +892,15 @@ export async function importRemoteBackupArchiveBytes(
     }
 
     await progress?.({
-      source: 'remote',
-      step: 'remote_complete',
+      source,
+      step: `${source}_complete`,
       fileName,
-      stageTitle: 'txt_backup_restore_progress_remote_finalize_title',
-      stageDetail: 'txt_backup_restore_progress_remote_finalize_detail',
+      stageTitle: `txt_backup_restore_progress_${source}_finalize_title`,
+      stageDetail: `txt_backup_restore_progress_${source}_finalize_detail`,
       replaceExisting,
       done: true,
       ok: true,
     });
-    const finalSkippedItems = [...preparedRemote.skipped.items, ...restored.skipped.items];
-    const finalSkippedReason = finalSkippedItems.length
-      ? restored.skipped.reason || preparedRemote.skipped.reason
-      : null;
-
     return {
       auditActorUserId: (db.users || []).some((row) => String(row.id || '').trim() === actorUserId) ? actorUserId : null,
       result: {
@@ -951,29 +913,39 @@ export async function importRemoteBackupArchiveBytes(
           webauthnCredentials: (db.webauthn_credentials || []).length,
           folders: (db.folders || []).length,
           ciphers: (db.ciphers || []).length,
-          attachments: restored.restoredAttachments.length,
+          attachments: restored.imported,
           attachmentFiles: restored.imported,
+          sends: counts.sends - preservedSends,
+          sendFiles: prepared.payload.manifest.sendFileBlobs?.length ?? 0,
         },
         skipped: {
-          reason: finalSkippedReason,
-          attachments: finalSkippedItems.length,
-          items: finalSkippedItems,
+          reason: restored.skipped.reason || prepared.skipped.reason,
+          attachments: prepared.skipped.attachments + restored.skipped.attachments,
+          items: [...prepared.skipped.items, ...restored.skipped.items],
         },
       },
     };
   } catch (error) {
+    // A failed response can still mean the database committed. Re-read live
+    // references before removing any newly uploaded, unreferenced files.
+    if (writtenKeys.size) {
+      const liveKeys = await renewRestore(env.DB, token).run()
+        .then(() => collectCurrentBlobKeys(env.DB)).catch(() => null);
+      if (liveKeys) await cleanupOrphanedBlobFiles(env, writtenKeys, liveKeys).catch(() => undefined);
+    }
     await progress?.({
-      source: 'remote',
-      step: 'remote_failed',
+      source,
+      step: `${source}_failed`,
       fileName,
-      stageTitle: 'txt_backup_restore_progress_remote_finalize_title',
-      stageDetail: 'txt_backup_restore_progress_remote_finalize_detail',
+      stageTitle: `txt_backup_restore_progress_${source}_finalize_title`,
+      stageDetail: `txt_backup_restore_progress_${source}_finalize_detail`,
       replaceExisting,
       done: true,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     });
-    await resetRestoreArtifacts(env.DB).catch(() => undefined);
     throw error;
+  } finally {
+    await releaseRestore(env.DB, token).catch(() => undefined);
   }
 }

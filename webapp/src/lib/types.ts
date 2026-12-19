@@ -43,7 +43,13 @@ export interface VaultDraftLoginUri {
   uri: string;
   match: number | null;
   originalUri?: string;
+  preserveEmpty?: boolean;
   extra?: Record<string, unknown>;
+}
+
+export interface PendingAttachmentUploads {
+  cipherId: string;
+  failed: Array<{ file: File; reason: string; wrappedKey?: string }>;
 }
 
 export interface CipherAttachment {
@@ -75,6 +81,7 @@ export interface CipherLogin {
   decUsername?: string;
   decPassword?: string;
   decTotp?: string;
+  decUri?: string;
   [key: string]: unknown;
 }
 
@@ -232,6 +239,7 @@ export interface CipherField {
 }
 
 export interface CipherPasswordHistoryEntry {
+  [key: string]: unknown;
   password?: string | null;
   lastUsedDate?: string | null;
   decPassword?: string;
@@ -339,6 +347,13 @@ export interface VaultDraft {
   loginTotp: string;
   loginUris: VaultDraftLoginUri[];
   loginFido2Credentials: Array<Record<string, unknown>>;
+  importedPasswordHistory?: CipherPasswordHistoryEntry[];
+  importedDates?: {
+    creationDate: string | null;
+    revisionDate: string | null;
+    archivedDate?: string | null;
+    passwordRevisionDate?: string | null;
+  };
   cardholderName: string;
   cardNumber: string;
   cardBrand: string;

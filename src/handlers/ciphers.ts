@@ -176,6 +176,23 @@ function isStaleCipherUpdate(existingUpdatedAt: string, clientRevisionDate: unkn
   return existingTs > clientTs;
 }
 
+// A background repair may replace encrypted strings and supply missing
+// checksums. It must never remove stored fields or shorten a collection, even
+// when an older Web client only received a filtered compatibility response.
+function preservesRepairData(before: unknown, after: unknown): boolean {
+  if (before == null || before === after) return true;
+  if (Array.isArray(before)) {
+    return Array.isArray(after) && before.length === after.length
+      && before.every((entry, index) => preservesRepairData(entry, after[index]));
+  }
+  if (typeof before === 'object') {
+    if (!after || typeof after !== 'object' || Array.isArray(after)) return false;
+    return Object.entries(before).every(([key, value]) =>
+      preservesRepairData(value, (after as Record<string, unknown>)[key]));
+  }
+  return isValidEncString(before) && isValidEncString(after);
+}
+
 function syncCipherComputedAliases(cipher: Cipher): Cipher {
   cipher.archivedDate = cipher.archivedAt ?? null;
   cipher.deletedDate = cipher.deletedAt ?? null;
@@ -300,10 +317,14 @@ const PASSPORT_ENCRYPTED_KEYS = [
   'expirationDate',
 ] as const;
 
-function normalizeCipherForStorage(cipher: Cipher): Cipher {
-  cipher.login = normalizeCipherLoginForStorage(cipher.login);
-  delete cipher.Login;
-  cipher.sshKey = normalizeCipherSshKeyForCompatibility(cipher.sshKey);
+function normalizeCipherForStorage(cipher: Cipher, { keepStoredLogin = false } = {}): Cipher {
+  if (!keepStoredLogin) {
+    cipher.login = normalizeCipherLoginForStorage(cipher.login);
+    delete cipher.Login;
+  }
+  // Leave incomplete input visible to validation. Response shaping may hide
+  // a malformed key from older clients, but a write must never erase it.
+  cipher.sshKey = normalizeCipherSshKeyForCompatibility(cipher.sshKey) ?? cipher.sshKey;
   cipher.folderId = normalizeOptionalId(cipher.folderId);
   const hasArchivedAt = Object.prototype.hasOwnProperty.call(cipher as object, 'archivedAt');
   cipher.archivedAt = hasArchivedAt
@@ -329,11 +350,33 @@ function normalizeLoginAliases(source: Record<string, any>, keys: readonly strin
   return normalized;
 }
 
+const LOGIN_KEYS = [
+  'username', 'password', 'totp', 'uri', 'uris', 'fido2Credentials', 'autofillOnPageLoad', 'passwordRevisionDate',
+] as const;
+
+function readStoredLogin(cipher: Cipher): Record<string, unknown> | null {
+  const login = readCipherProp<Record<string, unknown>>(cipher, ['login', 'Login']).value;
+  const original = cipher.Login;
+  // v1.8.2 imported PascalCase Login twice, adding a full set of camelCase
+  // defaults only to the second copy. Recover those defaults on read only.
+  // An explicit null in a client update or the original always wins.
+  if (!login || !original || typeof original !== 'object' || !LOGIN_KEYS.every((key) => Object.hasOwn(login, key))) {
+    return login ?? null;
+  }
+  const recovered: Record<string, unknown> = { ...login };
+  for (const key of LOGIN_KEYS) {
+    const alias = key.charAt(0).toUpperCase() + key.slice(1);
+    if (recovered[key] === null && !Object.hasOwn(original, key) && original[alias] != null
+        && JSON.stringify(recovered[alias]) === JSON.stringify(original[alias])) {
+      recovered[key] = original[alias];
+    }
+  }
+  return recovered;
+}
+
 export function normalizeCipherLoginForStorage(login: any): any {
   if (!login || typeof login !== 'object') return login ?? null;
-  const normalized = normalizeLoginAliases(login, [
-    'username', 'password', 'totp', 'uri', 'uris', 'fido2Credentials', 'autofillOnPageLoad', 'passwordRevisionDate',
-  ]);
+  const normalized = normalizeLoginAliases(login, LOGIN_KEYS);
   if (Array.isArray(normalized.uris)) {
     normalized.uris = normalized.uris.map((uri) =>
       uri && typeof uri === 'object' ? normalizeLoginAliases(uri, ['uri', 'uriChecksum', 'match']) : uri);
@@ -446,11 +489,11 @@ export function validateCipherEncryptedFieldsForCompatibility(cipher: Cipher): s
 
   // Validate SSH key fields — all three must be encrypted strings.
   const sshKey = cipher.sshKey as any;
-  if (sshKey && typeof sshKey === 'object') {
-    if (sshKey.privateKey != null && !isValidEncString(sshKey.privateKey)) return 'SSH key private key must be an encrypted string.';
-    if (sshKey.publicKey != null && !isValidEncString(sshKey.publicKey)) return 'SSH key public key must be an encrypted string.';
+  if (sshKey != null) {
+    if (!isValidEncString(sshKey.privateKey)) return 'SSH key private key must be an encrypted string.';
+    if (!isValidEncString(sshKey.publicKey)) return 'SSH key public key must be an encrypted string.';
     const fingerprint = sshKey.keyFingerprint ?? sshKey.fingerprint;
-    if (fingerprint != null && !isValidEncString(fingerprint)) return 'SSH key fingerprint must be an encrypted string.';
+    if (!isValidEncString(fingerprint)) return 'SSH key fingerprint must be an encrypted string.';
   }
 
   const typedEncryptedObjects: Array<[string, any, readonly string[]]> = [
@@ -796,7 +839,7 @@ export function cipherToResponse(
   const { userId, createdAt, updatedAt, archivedAt, deletedAt, Login: _loginAlias, ...passthrough } = cipher;
   const responseCipherKey = optionalEncString(cipher.key);
   const normalizedLogin = normalizeCipherLoginForCompatibility(
-    readCipherProp(cipher, ['login', 'Login']).value,
+    readStoredLogin(cipher),
     !!responseCipherKey,
     !!options.preserveRepairableUris
   );
@@ -1071,7 +1114,8 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
     return errorResponse('Cipher key encryption is not supported by this server. Resync the client and try again.', 400);
   }
 
-  if (isStaleCipherUpdate(existingCipher.updatedAt, incomingRevisionDate)) {
+  if (isStaleCipherUpdate(existingCipher.updatedAt, incomingRevisionDate)
+      || (preserveRevisionDate && incomingRevisionDate !== existingCipher.updatedAt)) {
     return errorResponse('The client copy of this cipher is out of date. Resync the client and try again.', 400);
   }
 
@@ -1106,7 +1150,8 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   } else {
     cipher.key = normalizeCipherKeyForStorage(existingCipher.key);
   }
-  cipher.login = nextType === 1 ? (incomingLogin.present ? (incomingLogin.value ?? null) : (existingCipher.login ?? null)) : null;
+  const keepStoredLogin = nextType === 1 && !incomingLogin.present;
+  if (!keepStoredLogin) cipher.login = nextType === 1 ? incomingLogin.value ?? null : null;
   cipher.secureNote = nextType === 2 ? (incomingSecureNote.present ? (incomingSecureNote.value ?? null) : (existingCipher.secureNote ?? null)) : null;
   cipher.card = nextType === 3 ? (incomingCard.present ? (incomingCard.value ?? null) : (existingCipher.card ?? null)) : null;
   cipher.identity = nextType === 4 ? (incomingIdentity.present ? (incomingIdentity.value ?? null) : (existingCipher.identity ?? null)) : null;
@@ -1123,7 +1168,10 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   cipher.folderId = normalizeOptionalId(readNullableFullUpdateField<string>(cipherData, ['folderId', 'FolderId']));
   cipher.notes = readNullableFullUpdateField<string>(cipherData, ['notes', 'Notes']);
   cipher.fields = readNullableFullUpdateField<Cipher['fields']>(cipherData, ['fields', 'Fields']);
-  normalizeCipherForStorage(cipher);
+  normalizeCipherForStorage(cipher, { keepStoredLogin });
+  if (preserveRevisionDate && (cipher.key !== existingCipher.key || !preservesRepairData(existingCipher, cipher))) {
+    return errorResponse('Cipher repair would discard existing data. Resync the client and try again.', 400);
+  }
   const compatibilityError = validateCipherEncryptedFieldsForCompatibility(cipher);
   if (compatibilityError) return errorResponse(compatibilityError, 400);
 
@@ -1149,20 +1197,16 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   );
 }
 
-// DELETE /api/ciphers/:id
+// DELETE /api/ciphers/:id and PUT /api/ciphers/:id/delete always mean trash.
+// A retry must never turn into a request to permanently delete an item.
 export async function handleDeleteCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
+  const cipher = await storage.patchCipherMetadata(id, userId, { deletedAt: new Date().toISOString() });
+  if (!cipher) {
+    const existing = await storage.getCipherForUser(id, userId);
+    if (!existing) return errorResponse('Cipher not found', 404);
+    return jsonResponse(cipherToResponse(existing, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request)));
   }
-
-  // Soft delete
-  cipher.deletedAt = new Date().toISOString();
-  cipher.updatedAt = cipher.deletedAt;
-  syncCipherComputedAliases(cipher);
-  await storage.saveCipher(cipher);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherDeleteForRequest(request, env, cipher, revisionDate);
@@ -1173,42 +1217,11 @@ export async function handleDeleteCipher(request: Request, env: Env, userId: str
   });
 
   return jsonResponse(
-    cipherToResponse(cipher, [], cipherResponseOptionsForRequest(request))
+    cipherToResponse(cipher, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request))
   );
 }
 
-// DELETE /api/ciphers/:id (compat mode)
-// Bitwarden clients may call DELETE on a trashed item to purge it permanently.
-// For compatibility:
-// - If item is active -> soft delete.
-// - If item is already soft-deleted -> hard delete.
-export async function handleDeleteCipherCompat(request: Request, env: Env, userId: string, id: string): Promise<Response> {
-  const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
-
-  if (cipher.deletedAt) {
-    await deleteAllAttachmentsForCipher(env, id);
-    await storage.deleteCipher(id, userId);
-    const revisionDate = await storage.updateRevisionDate(userId);
-    notifyVaultSyncForRequest(request, env, userId, revisionDate);
-    notifyCipherDeleteForRequest(request, env, cipher, revisionDate);
-    await writeCipherAudit(storage, request, userId, 'cipher.delete.permanent', {
-      id,
-      type: cipher.type,
-      folderId: cipher.folderId ?? null,
-      compat: true,
-    });
-    return new Response(null, { status: 204 });
-  }
-
-  return handleDeleteCipher(request, env, userId, id);
-}
-
-// DELETE /api/ciphers/:id (permanent)
+// DELETE or POST /api/ciphers/:id/delete (permanent)
 export async function handlePermanentDeleteCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
   const cipher = await storage.getCipherForUser(id, userId);
@@ -1236,33 +1249,20 @@ export async function handlePermanentDeleteCipher(request: Request, env: Env, us
 // PUT /api/ciphers/:id/restore
 export async function handleRestoreCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
-
-  cipher.deletedAt = null;
-  cipher.updatedAt = new Date().toISOString();
-  syncCipherComputedAliases(cipher);
-  await storage.saveCipher(cipher);
+  const cipher = await storage.patchCipherMetadata(id, userId, { deletedAt: null });
+  if (!cipher) return errorResponse('Cipher not found', 404);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherUpdateForRequest(request, env, cipher, revisionDate);
 
   return jsonResponse(
-    cipherToResponse(cipher, [], cipherResponseOptionsForRequest(request))
+    cipherToResponse(cipher, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request))
   );
 }
 
 // PUT /api/ciphers/:id/partial - Update only favorite/folderId
 export async function handlePartialUpdateCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
 
   let body: { folderId?: string | null; favorite?: boolean };
   try {
@@ -1271,27 +1271,24 @@ export async function handlePartialUpdateCipher(request: Request, env: Env, user
     return errorResponse('Invalid JSON', 400);
   }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return errorResponse('Invalid JSON', 400);
   if (body.folderId !== undefined) {
     const folderId = normalizeOptionalId(body.folderId);
     if (folderId) {
       const folderOk = await verifyFolderOwnership(storage, folderId, userId);
       if (!folderOk) return errorResponse('Folder not found', 404);
     }
-    cipher.folderId = folderId;
+    body.folderId = folderId;
   }
-  if (body.favorite !== undefined) {
-    cipher.favorite = body.favorite;
-  }
-  cipher.updatedAt = new Date().toISOString();
-  syncCipherComputedAliases(cipher);
 
-  await storage.saveCipher(cipher);
+  const cipher = await storage.patchCipherMetadata(id, userId, { favorite: body.favorite, folderId: body.folderId });
+  if (!cipher) return errorResponse('Cipher not found', 404);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherUpdateForRequest(request, env, cipher, revisionDate);
 
   return jsonResponse(
-    cipherToResponse(cipher, [], cipherResponseOptionsForRequest(request))
+    cipherToResponse(cipher, await storage.getAttachmentsByCipher(id), cipherResponseOptionsForRequest(request))
   );
 }
 
@@ -1350,19 +1347,11 @@ function parseCipherIdList(body: { ids?: unknown }): string[] | null {
 // PUT/POST /api/ciphers/:id/archive
 export async function handleArchiveCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
+  const cipher = await storage.patchCipherMetadata(id, userId, { archivedAt: new Date().toISOString() });
+  if (!cipher) {
+    const existing = await storage.getCipherForUser(id, userId);
+    return existing?.deletedAt ? errorResponse('Cannot archive a deleted cipher', 400) : errorResponse('Cipher not found', 404);
   }
-  if (cipher.deletedAt) {
-    return errorResponse('Cannot archive a deleted cipher', 400);
-  }
-
-  cipher.archivedAt = new Date().toISOString();
-  cipher.updatedAt = cipher.archivedAt;
-  normalizeCipherForStorage(cipher);
-  await storage.saveCipher(cipher);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
   notifyCipherUpdateForRequest(request, env, cipher, revisionDate);
@@ -1376,16 +1365,8 @@ export async function handleArchiveCipher(request: Request, env: Env, userId: st
 // PUT/POST /api/ciphers/:id/unarchive
 export async function handleUnarchiveCipher(request: Request, env: Env, userId: string, id: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const cipher = await storage.getCipherForUser(id, userId);
-
-  if (!cipher || cipher.userId !== userId) {
-    return errorResponse('Cipher not found', 404);
-  }
-
-  cipher.archivedAt = null;
-  cipher.updatedAt = new Date().toISOString();
-  normalizeCipherForStorage(cipher);
-  await storage.saveCipher(cipher);
+  const cipher = await storage.patchCipherMetadata(id, userId, { archivedAt: null });
+  if (!cipher) return errorResponse('Cipher not found', 404);
   const revisionDate = await storage.updateRevisionDate(userId);
   notifyVaultSyncForRequest(request, env, userId, revisionDate);
 

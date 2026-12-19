@@ -27,10 +27,14 @@ export interface BitwardenCipherInput {
   reprompt?: number | null;
   key?: string | null;
   folderId?: string | null;
+  creationDate?: string | null;
+  revisionDate?: string | null;
+  archivedDate?: string | null;
   login?: {
     uris?: BitwardenUriInput[] | null;
     username?: string | null;
     password?: string | null;
+    passwordRevisionDate?: string | null;
     totp?: string | null;
     fido2Credentials?: Array<Record<string, unknown>> | null;
   } | null;
@@ -80,7 +84,6 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
 
   const ciphers: Array<Record<string, unknown>> = [];
   const folderRelationships: Array<{ key: number; value: number }> = [];
-  let hasAnyExplicitFolderLink = false;
   for (const item of itemsRaw) {
     ciphers.push({
       ...(item && typeof item === 'object' ? item as Record<string, unknown> : {}),
@@ -95,6 +98,7 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
         ? {
             username: item.login.username ?? null,
             password: item.login.password ?? null,
+            passwordRevisionDate: item.login.passwordRevisionDate,
             totp: item.login.totp ?? null,
             fido2Credentials: Array.isArray(item.login.fido2Credentials) ? item.login.fido2Credentials : null,
             uris: Array.isArray(item.login.uris)
@@ -116,7 +120,7 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
       passwordHistory: Array.isArray(item?.passwordHistory)
         ? item.passwordHistory
             .map((x) => ({ password: x?.password ?? null, lastUsedDate: x?.lastUsedDate ?? null }))
-            .filter((x) => !!x.password)
+            .filter((x) => typeof x.password === 'string')
         : null,
       sshKey: item?.sshKey ?? null,
       bankAccount: item?.bankAccount ?? null,
@@ -127,17 +131,11 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
     if (!folderId) continue;
     const folderIndex = folderIndexById.get(folderId);
     if (folderIndex !== undefined) {
-      hasAnyExplicitFolderLink = true;
       folderRelationships.push({ key: ciphers.length - 1, value: folderIndex });
     }
   }
 
-  if (!hasAnyExplicitFolderLink && folders.length === 1 && ciphers.length > 0) {
-    for (let i = 0; i < ciphers.length; i++) {
-      folderRelationships.push({ key: i, value: 0 });
-    }
-  }
-
+  // Bitwarden omits folderId on unfiled items. Even a single folder can be empty.
   return { ciphers, folders, folderRelationships };
 }
 

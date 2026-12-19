@@ -87,7 +87,7 @@ const ru: Record<string, string> = {
   "txt_demo_unlock_placeholder": "Демо: подойдет любой пароль, даже пустой",
   "txt_backup_export": "Экспортировать резервную копию",
   "txt_backup_import": "Восстановить",
-  "txt_backup_include_attachments": "Включить вложения",
+  "txt_backup_include_attachments": "Включить вложения и файлы Send",
   "txt_backup_export_description": "Загрузите полную резервную копию ZIP-файла экземпляра для хранения вручную.",
   "txt_backup_import_description": "Загрузите ранее экспортированный ZIP-архив резервной копии и восстановите его в этот экземпляр.",
   "txt_backup_exporting": "Экспорт...",
@@ -310,6 +310,11 @@ const ru: Record<string, string> = {
   "txt_backup_error_another_backup_or_restore_running": "Уже выполняется задача резервного копирования или восстановления.",
   "txt_backup_error_another_backup_running": "Уже выполняется задача резервного копирования.",
   "txt_backup_error_archive_upload_failed": "Не удалось загрузить архив резервной копии.",
+  "txt_backup_error_archive_limit": "Размер ZIP превышает лимит восстановления в {size} МиБ. Для отдельного хранения больших файлов используйте удалённое резервное копирование.",
+  "txt_backup_error_database_limit": "Размер db.json превышает лимит восстановления в {size} МиБ.",
+  "txt_backup_error_entry_limit": "Число файлов ZIP превышает лимит восстановления в {count} файлов. Для отдельного хранения файлов используйте удалённое резервное копирование.",
+  "txt_backup_error_blob_size_mismatch": "Размер загруженного файла не совпадает с указанным в манифесте резервной копии. Повторите резервное копирование.",
+  "txt_backup_error_send_update_required": "Эта резервная копия содержит файлы Send. Обновите веб-хранилище и повторите экспорт.",
   "txt_backup_error_archive_upload_verification_failed_attempts": "Проверка загрузки не прошла после {count} попыток: {reason}",
   "txt_backup_error_attachment_blob_invalid": "Объект вложения резервной копии недействителен.",
   "txt_backup_error_attachment_blob_required": "Требуется объект вложения резервной копии.",
@@ -406,9 +411,9 @@ const ru: Record<string, string> = {
   "txt_backup_retention_count": "Держите",
   "txt_backup_retention_count_suffix": "предметы",
   "txt_backup_retention_count_hint": "Оставьте пустым, чтобы сохранить все файлы резервных копий. Новые пункты назначения по умолчанию равны 30.",
-  "txt_backup_destination_include_attachments": "Включить вложения",
+  "txt_backup_destination_include_attachments": "Включить вложения и файлы Send",
   "txt_backup_include_attachments_help_button": "Помощь по резервному копированию вложений",
-  "txt_backup_include_attachments_help": "Вложения сохраняются постепенно в папке удаленных вложений, поэтому при более поздних резервных копиях обычно загружаются только новые файлы. Локальное удаление вложения не приводит к удалению более ранних удаленных копий. Во время восстановления NodeWarden считывает необходимые файлы из папки вложений и пропускает все вложения, которые больше не доступны.",
+  "txt_backup_include_attachments_help": "Текстовые Send всегда включены. Эта опция добавляет инкрементное копирование вложений и файлов Send в удалённую папку attachments. При локальном удалении файлов удалённые копии сохраняются. Сохраните папку для восстановления.",
   "txt_backup_enable_schedule": "Включить автоматическое ежедневное резервное копирование",
   "txt_backup_schedule_note": "Работник проверяет расписание каждые 5 минут. Он начинается в выбранное время в выбранном часовом поясе, затем повторяется с выбранным часовым интервалом и сбрасывается с этого времени каждый день.",
   "txt_backup_schedule_disabled": "Отключено",
@@ -445,7 +450,7 @@ const ru: Record<string, string> = {
   "txt_backup_no_file_selected": "Файл резервной копии не выбран",
   "txt_backup_selected_file_name": "Выбранный файл: {name}",
   "txt_backup_replace_confirm_title": "Заменить текущие данные экземпляра",
-  "txt_backup_replace_confirm_message": "Текущий экземпляр уже содержит данные. Продолжить восстановление и заменить текущие данные экземпляра выбранной резервной копией после успешной проверки?",
+  "txt_backup_replace_confirm_message": "После проверки данные экземпляра будут заменены данными из резервной копии. Восстановление Send может повторно активировать старые ссылки или сделать текущие ссылки недействительными. Продолжить?",
   "txt_backup_clear_and_import": "Заменить и импортировать",
   "txt_backup_clear_and_restore": "Заменить и восстановить",
   "txt_access_count": "Количество доступов",
@@ -1104,6 +1109,8 @@ const ru: Record<string, string> = {
   "txt_uri_match_starts_with": "Начинается с",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Пользователи",
+  "txt_vault_sync_failed": "Не удалось синхронизировать хранилище. Проверьте подключение и повторите попытку.",
+  "txt_changes_saved_sync_failed": "Изменения сохранены, но синхронизировать хранилище не удалось. Повторите синхронизацию.",
   "txt_vault_synced": "Сейф синхронизирован",
   "txt_verification_code": "Код подтверждения",
   "txt_verify": "Проверить",
@@ -1162,6 +1169,8 @@ const ru: Record<string, string> = {
   "txt_import_failed_attachments_title": "Вложения {count} не были импортированы:",
   "txt_import_attachment_target_not_found": "Соответствующий импортированный элемент не найден.",
   "txt_upload_attachment_failed": "Не удалось загрузить вложение.",
+  "txt_item_saved_uploads_failed": "Элемент сохранён. Не удалось загрузить вложения ({count}). Можно повторить их загрузку.",
+  "txt_retry_failed_uploads": "Повторить загрузку вложений",
   "txt_import_file_password_required": "Пожалуйста, введите пароль файла.",
   "txt_import_invalid_zip_password": "Неверный пароль ZIP.",
   "txt_export_completed": "Экспорт завершен",
@@ -1204,6 +1213,7 @@ const ru: Record<string, string> = {
   "txt_invalid_encrypted_export": "Неверный зашифрованный файл экспорта.",
   "txt_export_belongs_to_another_account": "Этот зашифрованный экспорт принадлежит другому аккаунту.",
   "txt_invalid_argon2id_params": "Неверные параметры Argon2id в файле экспорта.",
+  "txt_account_kdf_invalid": "Параметры формирования ключа учётной записи недопустимы или не поддерживаются.",
   "txt_unsupported_kdf_type": "Неподдерживаемый тип kdf: {type}",
   "txt_invalid_file_password": "Неверный пароль файла.",
   "txt_failed_to_map_attachments": "Не удалось сопоставить {count} вложений с импортированными элементами.",
@@ -1460,7 +1470,9 @@ const ru: Record<string, string> = {
 };
 
 Object.assign(ru, {
-  "nav_password_security": "Безопасность паролей", "txt_password_security": "Проверка безопасности паролей", "txt_password_security_privacy": "Пароли проверяются локально. После запуска в базу утечек передаётся только анонимный префикс хеша.", "txt_check_password_security": "Начать проверку", "txt_checking_password_security": "Проверка", "txt_recheck_password_security": "Проверить снова", "txt_password_security_ready": "Ваше хранилище готово к проверке безопасности.", "txt_password_security_no_login": "Нет паролей для входа, доступных для проверки.", "txt_password_security_manual": "Проверка запускается только по вашему выбору. Результаты остаются только на этой странице.", "txt_password_security_no_login_help": "Добавьте запись входа с паролем и вернитесь сюда для проверки.", "txt_exposed_passwords": "Скомпрометированы", "txt_reused_passwords": "Повторно используются", "txt_weak_passwords": "Слабые", "txt_passwords_checked": "Проверено", "txt_password_security_unavailable": "{count} проверок не смогли обратиться к базе утечек. Они не помечены безопасными.", "txt_password_security_not_checked": "Не проверено", "txt_password_exposed_count": "Найдено в {count} утечках", "txt_password_reused_count": "Используется {count} раз", "txt_weak_password": "Слабый пароль", "txt_no_password_risks": "Рисков паролей не найдено", "txt_open_vault": "Открыть хранилище", "txt_check_password_breach": "Проверить утечку", "txt_password_not_found_in_breaches": "Не найден в базе утечек", "txt_password_security_check_failed": "Не удалось завершить проверку утечки."
+  "nav_password_security": "Безопасность паролей", "txt_password_security": "Проверка безопасности паролей", "txt_password_security_privacy": "Пароли проверяются локально. После запуска в базу утечек передаётся только анонимный префикс хеша.", "txt_check_password_security": "Начать проверку", "txt_checking_password_security": "Проверка", "txt_recheck_password_security": "Проверить все заново", "txt_password_security_ready": "Ваше хранилище готово к проверке безопасности.", "txt_password_security_no_login": "Нет паролей для входа, доступных для проверки.", "txt_password_security_manual": "Онлайн-проверка запускается только по вашему запросу. Результаты для неизменённых паролей хранятся до блокировки хранилища, выхода из аккаунта или обновления страницы.",
+  "txt_password_security_pending": "Осталось проверить на утечки паролей: {count}.",
+  "txt_password_security_scan_pending": "Проверить оставшиеся", "txt_password_security_no_login_help": "Добавьте запись входа с паролем и вернитесь сюда для проверки.", "txt_exposed_passwords": "Скомпрометированы", "txt_reused_passwords": "Повторно используются", "txt_weak_passwords": "Слабые", "txt_passwords_checked": "Проверено", "txt_password_security_unavailable": "{count} проверок не смогли обратиться к базе утечек. Они не помечены безопасными.", "txt_password_security_not_checked": "Не проверено", "txt_password_exposed_count": "Найдено в {count} утечках", "txt_password_reused_count": "Используется {count} раз", "txt_weak_password": "Слабый пароль", "txt_no_password_risks": "Рисков паролей не найдено", "txt_open_vault": "Открыть хранилище", "txt_check_password_breach": "Проверить утечку", "txt_password_not_found_in_breaches": "Не найден в базе утечек", "txt_password_security_check_failed": "Не удалось завершить проверку утечки."
 });
 
 Object.assign(ru, { "txt_password_security_last_checked": "Последняя проверка: {value}" });

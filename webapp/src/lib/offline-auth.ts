@@ -1,5 +1,6 @@
 import { deriveLoginHashLocally, unlockVaultKey } from '@/lib/api/auth';
-import type { Profile, SessionState, TokenSuccess } from '@/lib/types';
+import { accountKdf, type PreloginKdfConfig } from '@/lib/account-kdf';
+import type { Profile, SessionState } from '@/lib/types';
 
 const OFFLINE_UNLOCK_KEY = 'nodewarden.web.offline-unlock.v1';
 
@@ -8,7 +9,7 @@ interface OfflineUnlockRecord {
   email: string;
   profile: Profile;
   profileKey: string;
-  kdfIterations: number;
+  kdf: PreloginKdfConfig;
   savedAt: number;
 }
 
@@ -28,11 +29,10 @@ function stripOfflineProfile(profile: Profile): Profile {
 function parseRecord(raw: string | null): OfflineUnlockRecord | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<OfflineUnlockRecord>;
+    const parsed = JSON.parse(raw) as Partial<OfflineUnlockRecord> & { kdfIterations?: number };
     const email = normalizeEmail(parsed.email);
     const profileKey = String(parsed.profileKey || '').trim();
-    const iterations = Number(parsed.kdfIterations || 0);
-    if (parsed.version !== 1 || !email || !profileKey || !Number.isFinite(iterations) || iterations <= 0) {
+    if (parsed.version !== 1 || !email || !profileKey) {
       return null;
     }
     const profile = parsed.profile && typeof parsed.profile === 'object'
@@ -50,7 +50,10 @@ function parseRecord(raw: string | null): OfflineUnlockRecord | null {
       email,
       profile,
       profileKey,
-      kdfIterations: iterations,
+      // Older v1 records carried only the PBKDF2 iteration count.
+      kdf: parsed.kdf === undefined
+        ? accountKdf(0, parsed.kdfIterations)
+        : accountKdf(parsed.kdf.kdfType, parsed.kdf.kdfIterations, parsed.kdf.kdfMemory, parsed.kdf.kdfParallelism),
       savedAt: Number(parsed.savedAt || 0) || 0,
     };
   } catch {
@@ -70,14 +73,6 @@ export function hasOfflineUnlockRecord(email?: string | null): boolean {
   return !normalized || record.email === normalized;
 }
 
-export function getOfflineUnlockKdfIterations(email?: string | null): number | null {
-  const record = readRecord();
-  if (!record) return null;
-  const normalized = normalizeEmail(email);
-  if (normalized && record.email !== normalized) return null;
-  return record.kdfIterations;
-}
-
 export function loadOfflineProfileSnapshot(email?: string | null): Profile | null {
   const record = readRecord();
   if (!record) return null;
@@ -90,19 +85,18 @@ export function saveOfflineUnlockRecord(args: {
   email: string;
   profile: Profile;
   profileKey: string;
-  kdfIterations: number;
+  kdf: PreloginKdfConfig;
 }): void {
   if (typeof localStorage === 'undefined') return;
   const email = normalizeEmail(args.email || args.profile.email);
   const profileKey = String(args.profileKey || '').trim();
-  const kdfIterations = Number(args.kdfIterations || 0);
-  if (!email || !profileKey || !Number.isFinite(kdfIterations) || kdfIterations <= 0) return;
+  if (!email || !profileKey) return;
   const record: OfflineUnlockRecord = {
     version: 1,
     email,
     profile: stripOfflineProfile({ ...args.profile, email }),
     profileKey,
-    kdfIterations,
+    kdf: args.kdf,
     savedAt: Date.now(),
   };
   localStorage.setItem(OFFLINE_UNLOCK_KEY, JSON.stringify(record));
@@ -126,7 +120,7 @@ export async function unlockOfflineVault(
   if (!record || record.email !== email) {
     throw new Error('Offline unlock is not available on this device.');
   }
-  const derived = await deriveLoginHashLocally(record.email, password, record.kdfIterations);
+  const derived = await deriveLoginHashLocally(record.email, password, record.kdf);
   return unlockOfflineVaultWithMasterKey(session, profile, derived.masterKey);
 }
 
@@ -153,9 +147,4 @@ export async function unlockOfflineVaultWithMasterKey(
       key: record.profileKey,
     },
   };
-}
-
-export function kdfIterationsFromLogin(token: TokenSuccess, fallbackIterations: number): number {
-  const value = Number(token.KdfIterations || fallbackIterations || 600000);
-  return Number.isFinite(value) && value > 0 ? value : 600000;
 }

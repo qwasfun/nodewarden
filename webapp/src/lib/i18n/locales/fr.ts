@@ -86,7 +86,7 @@ const fr: Record<string, string> = {
   "txt_demo_unlock_placeholder": "Démo : n'importe quel mot de passe fonctionne, même vide",
   "txt_backup_export": "Exporter la sauvegarde",
   "txt_backup_import": "Restaurer",
-  "txt_backup_include_attachments": "Inclure les pièces jointes",
+  "txt_backup_include_attachments": "Inclure les pièces jointes et les Sends de fichiers",
   "txt_backup_export_description": "Téléchargez un fichier ZIP complet de sauvegarde de l'instance pour une conservation manuelle.",
   "txt_backup_import_description": "Importez un ZIP de sauvegarde précédemment exporté et restaurez-le dans cette instance.",
   "txt_backup_exporting": "Exportation en cours...",
@@ -310,6 +310,11 @@ const fr: Record<string, string> = {
   "txt_backup_error_another_backup_or_restore_running": "Une autre tâche de sauvegarde ou de restauration est déjà en cours d'exécution.",
   "txt_backup_error_another_backup_running": "Une autre tâche de sauvegarde est déjà en cours d'exécution.",
   "txt_backup_error_archive_upload_failed": "Le téléchargement de l'archive de sauvegarde a échoué.",
+  "txt_backup_error_archive_limit": "Le ZIP dépasse la limite de restauration de {size} Mio. Utilisez une sauvegarde distante pour stocker les fichiers volumineux séparément.",
+  "txt_backup_error_database_limit": "db.json dépasse la limite de restauration de {size} Mio.",
+  "txt_backup_error_entry_limit": "Le ZIP dépasse la limite de restauration de {count} fichiers. Utilisez une sauvegarde distante pour stocker les fichiers séparément.",
+  "txt_backup_error_blob_size_mismatch": "La taille d’un fichier téléchargé ne correspond pas au manifeste de sauvegarde. Relancez la sauvegarde.",
+  "txt_backup_error_send_update_required": "Cette sauvegarde contient des fichiers Send. Mettez à jour le coffre web et relancez l’exportation.",
   "txt_backup_error_archive_upload_verification_failed_attempts": "La vérification du téléchargement de la sauvegarde a échoué après {count} tentative(s) : {reason}",
   "txt_backup_error_attachment_blob_invalid": "Le blob de la pièce jointe de la sauvegarde est invalide.",
   "txt_backup_error_attachment_blob_required": "Le blob de la pièce jointe de la sauvegarde est requis.",
@@ -406,9 +411,9 @@ const fr: Record<string, string> = {
   "txt_backup_retention_count": "Conserver",
   "txt_backup_retention_count_suffix": "éléments",
   "txt_backup_retention_count_hint": "Laissez vide pour conserver tous les fichiers de sauvegarde. Les nouvelles destinations sont par défaut à 30.",
-  "txt_backup_destination_include_attachments": "Inclure les pièces jointes",
+  "txt_backup_destination_include_attachments": "Inclure les pièces jointes et les Sends de fichiers",
   "txt_backup_include_attachments_help_button": "Aide sur la sauvegarde des pièces jointes",
-  "txt_backup_include_attachments_help": "Les pièces jointes sont stockées de manière incrémentielle dans le dossier des pièces jointes distantes, les sauvegardes ultérieures ne téléchargent donc généralement que de nouveaux fichiers. La suppression locale d'une pièce jointe ne supprime pas les copies distantes antérieures. Lors de la restauration, NodeWarden lit les fichiers requis du dossier des pièces jointes et ignore toute pièce jointe qui n'est plus disponible.",
+  "txt_backup_include_attachments_help": "Les Sends de texte sont toujours inclus. Activez cette option pour sauvegarder progressivement les pièces jointes et les Sends de fichiers dans le dossier distant attachments. La suppression locale conserve les copies distantes. Gardez ce dossier pour la restauration.",
   "txt_backup_enable_schedule": "Activer la sauvegarde quotidienne automatique",
   "txt_backup_schedule_note": "Le worker vérifie la planification toutes les 5 minutes. Il commence à l'heure sélectionnée dans le fuseau horaire choisi, puis se répète par l'intervalle d'heures défini, et se réinitialise à partir de cette heure de début chaque jour.",
   "txt_backup_schedule_disabled": "Désactivé",
@@ -445,7 +450,7 @@ const fr: Record<string, string> = {
   "txt_backup_no_file_selected": "Aucun fichier de sauvegarde sélectionné",
   "txt_backup_selected_file_name": "Fichier sélectionné : {name}",
   "txt_backup_replace_confirm_title": "Remplacer les données de l'instance actuelle",
-  "txt_backup_replace_confirm_message": "L'instance actuelle contient déjà des données. Continuer la restauration et remplacer les données de l'instance actuelle par la sauvegarde sélectionnée une fois la vérification réussie ?",
+  "txt_backup_replace_confirm_message": "Après vérification, la sauvegarde remplacera les données de cette instance. Restaurer les Sends peut réactiver des liens anciens ou invalider des liens actuels. Continuer ?",
   "txt_backup_clear_and_import": "Remplacer et Importer",
   "txt_backup_clear_and_restore": "Remplacer et Restaurer",
   "txt_access_count": "Nombre d'accès",
@@ -1104,6 +1109,8 @@ const fr: Record<string, string> = {
   "txt_uri_match_starts_with": "Commence par",
   "txt_uri_match_regular_expression": "Regex",
   "txt_users": "Utilisateurs",
+  "txt_vault_sync_failed": "Échec de la synchronisation du coffre-fort. Vérifiez votre connexion et réessayez.",
+  "txt_changes_saved_sync_failed": "Les modifications ont été enregistrées, mais la synchronisation du coffre-fort a échoué. Relancez la synchronisation.",
   "txt_vault_synced": "Coffre-fort synchronisé",
   "txt_verification_code": "Code de vérification",
   "txt_verify": "Vérifier",
@@ -1162,6 +1169,8 @@ const fr: Record<string, string> = {
   "txt_import_failed_attachments_title": "{count} pièce(s) jointe(s) n'ont pas été importée(s) :",
   "txt_import_attachment_target_not_found": "L'élément importé correspondant est introuvable.",
   "txt_upload_attachment_failed": "Le téléchargement de la pièce jointe a échoué.",
+  "txt_item_saved_uploads_failed": "Élément enregistré. Vous pouvez réessayer l’envoi des {count} pièces jointes en échec.",
+  "txt_retry_failed_uploads": "Réessayer les envois en échec",
   "txt_import_file_password_required": "Veuillez saisir le mot de passe du fichier.",
   "txt_import_invalid_zip_password": "Mot de passe ZIP invalide.",
   "txt_export_completed": "Exportation terminée",
@@ -1204,6 +1213,7 @@ const fr: Record<string, string> = {
   "txt_invalid_encrypted_export": "Fichier d'exportation crypté invalide.",
   "txt_export_belongs_to_another_account": "Cette exportation cryptée appartient à un autre compte.",
   "txt_invalid_argon2id_params": "Paramètres Argon2id invalides dans le fichier d'exportation.",
+  "txt_account_kdf_invalid": "Les paramètres de dérivation de clé du compte sont invalides ou non pris en charge.",
   "txt_unsupported_kdf_type": "kdfType non pris en charge : {type}",
   "txt_invalid_file_password": "Mot de passe de fichier invalide.",
   "txt_failed_to_map_attachments": "Échec de l'association de {count} pièce(s) jointe(s) aux éléments importés.",
@@ -1460,7 +1470,9 @@ const fr: Record<string, string> = {
 };
 
 Object.assign(fr, {
-  "nav_password_security": "Sécurité des mots de passe", "txt_password_security": "Vérification de sécurité", "txt_password_security_privacy": "Les mots de passe sont vérifiés localement. Seul un préfixe de hachage anonyme est envoyé à la base de fuites après le démarrage.", "txt_check_password_security": "Lancer la vérification", "txt_checking_password_security": "Vérification", "txt_recheck_password_security": "Vérifier à nouveau", "txt_password_security_ready": "Votre coffre est prêt pour une vérification de sécurité.", "txt_password_security_no_login": "Aucun mot de passe de connexion à vérifier.", "txt_password_security_manual": "La vérification ne démarre que sur votre demande. Les résultats restent sur cette page.", "txt_password_security_no_login_help": "Ajoutez une connexion avec mot de passe, puis revenez ici pour la vérifier.", "txt_exposed_passwords": "Exposés", "txt_reused_passwords": "Réutilisés", "txt_weak_passwords": "Faibles", "txt_passwords_checked": "Vérifiés", "txt_password_security_unavailable": "{count} vérifications n'ont pas pu joindre la base de fuites. Elles ne sont pas marquées comme sûres.", "txt_password_security_not_checked": "Non vérifié", "txt_password_exposed_count": "Trouvé dans {count} fuites", "txt_password_reused_count": "Utilisé {count} fois", "txt_weak_password": "Mot de passe faible", "txt_no_password_risks": "Aucun risque de mot de passe détecté", "txt_open_vault": "Ouvrir le coffre", "txt_check_password_breach": "Vérifier la fuite", "txt_password_not_found_in_breaches": "Introuvable dans la base de fuites", "txt_password_security_check_failed": "La vérification de fuite n'a pas pu être terminée."
+  "nav_password_security": "Sécurité des mots de passe", "txt_password_security": "Vérification de sécurité", "txt_password_security_privacy": "Les mots de passe sont vérifiés localement. Seul un préfixe de hachage anonyme est envoyé à la base de fuites après le démarrage.", "txt_check_password_security": "Lancer la vérification", "txt_checking_password_security": "Vérification", "txt_recheck_password_security": "Tout revérifier", "txt_password_security_ready": "Votre coffre est prêt pour une vérification de sécurité.", "txt_password_security_no_login": "Aucun mot de passe de connexion à vérifier.", "txt_password_security_manual": "La vérification en ligne démarre à votre demande. Les résultats des mots de passe inchangés restent disponibles jusqu’au verrouillage du coffre, à la déconnexion ou à l’actualisation de la page.",
+  "txt_password_security_pending": "Il reste {count} mots de passe à vérifier.",
+  "txt_password_security_scan_pending": "Vérifier les mots de passe restants", "txt_password_security_no_login_help": "Ajoutez une connexion avec mot de passe, puis revenez ici pour la vérifier.", "txt_exposed_passwords": "Exposés", "txt_reused_passwords": "Réutilisés", "txt_weak_passwords": "Faibles", "txt_passwords_checked": "Vérifiés", "txt_password_security_unavailable": "{count} vérifications n'ont pas pu joindre la base de fuites. Elles ne sont pas marquées comme sûres.", "txt_password_security_not_checked": "Non vérifié", "txt_password_exposed_count": "Trouvé dans {count} fuites", "txt_password_reused_count": "Utilisé {count} fois", "txt_weak_password": "Mot de passe faible", "txt_no_password_risks": "Aucun risque de mot de passe détecté", "txt_open_vault": "Ouvrir le coffre", "txt_check_password_breach": "Vérifier la fuite", "txt_password_not_found_in_breaches": "Introuvable dans la base de fuites", "txt_password_security_check_failed": "La vérification de fuite n'a pas pu être terminée."
 });
 
 Object.assign(fr, { "txt_password_security_last_checked": "Dernière vérification : {value}" });
