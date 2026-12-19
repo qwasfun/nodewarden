@@ -9,8 +9,9 @@ import { bytesToBase64, decryptStr, encryptBw } from '../webapp/src/lib/crypto';
 import { h, render } from 'preact';
 import useVaultSendActions from '../webapp/src/hooks/useVaultSendActions';
 import { decryptSingleCipher } from '../webapp/src/lib/decrypt-cipher';
-import { buildPlainBitwardenJsonDocument } from '../webapp/src/lib/export-formats';
+import { buildPasswordProtectedBitwardenJsonString, buildPlainBitwardenJsonDocument } from '../webapp/src/lib/export-formats';
 import { normalizeBitwardenImport } from '../webapp/src/lib/import-formats-bitwarden';
+import { decryptPasswordProtectedExport } from '../webapp/src/components/ImportPage';
 import { draftFromCipher } from '../webapp/src/components/vault/vault-page-helpers';
 import { getCachedVaultCoreSnapshot, loadVaultCoreSyncSnapshot, saveVaultCoreSyncSnapshot } from '../webapp/src/lib/api/vault-sync';
 
@@ -371,6 +372,72 @@ test('a plaintext import retains a populated unnamed field without sending its v
   assert.equal(JSON.stringify(incoming).includes('test value'), false);
 });
 
+for (const format of ['plain', 'password-protected']) {
+  test(`Bitwarden ${format} JSON preserves all three item history dates after sync`, async (ctx) => {
+    const f = await webVault(ctx);
+    const source = {
+      type: 1, name: 'Imported login',
+      creationDate: '2020-01-02T03:04:05.123Z',
+      revisionDate: '2022-03-04T05:06:07.456Z',
+      login: { password: 'example', passwordRevisionDate: '2021-02-03T04:05:06.789Z' },
+    };
+    let document: unknown = { encrypted: false, folders: [], items: [source] };
+    if (format === 'password-protected') {
+      const password = 'file password';
+      const file = await buildPasswordProtectedBitwardenJsonString({
+        plaintextJson: JSON.stringify(document), password,
+        kdf: { kdfType: 0, kdfIterations: 600000, kdfMemory: null, kdfParallelism: null },
+      });
+      document = await decryptPasswordProtectedExport(JSON.parse(file), password);
+    }
+    await f.actions.importVault(normalizeBitwardenImport(document), { folderMode: 'original', targetFolderId: null });
+    const imported = f.snapshot().ciphers.find((cipher) => cipher.id !== f.id);
+    assert.ok(imported);
+    assert.equal(imported.creationDate, source.creationDate);
+    assert.equal(imported.revisionDate, source.revisionDate);
+    assert.equal(imported.login?.passwordRevisionDate, source.login.passwordRevisionDate);
+  });
+}
+
+test('Bitwarden import distinguishes an unknown password change date from missing or invalid dates', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.parse(revision) });
+  const f = await webVault(ctx);
+  const payload = normalizeBitwardenImport({ items: [
+    { type: 1, name: 'Unknown', login: { password: 'example', passwordRevisionDate: null } },
+    { type: 1, name: 'Missing', login: { password: 'example' } },
+    {
+      type: 1, name: 'Invalid', creationDate: 'not a date', revisionDate: '2021-02-29T00:00:00Z',
+      login: { password: 'example', passwordRevisionDate: 'not a date' },
+    },
+  ] });
+  await f.actions.importVault(payload, { folderMode: 'original', targetFolderId: null });
+  const imported = f.snapshot().ciphers.filter((cipher) => cipher.id !== f.id);
+  assert.equal(imported.length, 3);
+  for (const cipher of imported) {
+    const item = await decryptSingleCipher(cipher, enc, mac);
+    assert.equal(item.creationDate, revision);
+    assert.equal(item.revisionDate, revision);
+    assert.equal(item.login?.passwordRevisionDate, item.decName === 'Unknown' ? null : revision);
+  }
+});
+
+test('the import API normalizes offset dates and ignores invalid timestamps on individual fields', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.parse(revision) });
+  const f = await fixture(ctx);
+  const response = await f.fetch('/api/ciphers/import', {
+    method: 'POST', body: JSON.stringify({ ciphers: [{
+      type: 1, name: await encrypt('From another client'),
+      CreationDate: '2020-02-29T00:30:00.1234567+08:00', RevisionDate: '2023-02-29T00:00:00Z',
+      Login: { Password: await encrypt('example'), PasswordRevisionDate: '2021-04-03T09:00:00-04:00' },
+    }] }),
+  });
+  assert.equal(response.status, 200);
+  const { ciphers } = await loadVaultCoreSyncSnapshot(f.fetch, f.key);
+  assert.equal(ciphers[0].creationDate, '2020-02-28T16:30:00.123Z');
+  assert.equal(ciphers[0].revisionDate, revision);
+  assert.equal(ciphers[0].login?.passwordRevisionDate, '2021-04-03T13:00:00.000Z');
+});
+
 async function exportAndReimport(f: Awaited<ReturnType<typeof webVault>>) {
   const snapshot = await loadVaultCoreSyncSnapshot(f.fetch, f.key, { force: true });
   const document = await buildPlainBitwardenJsonDocument({
@@ -382,6 +449,41 @@ async function exportAndReimport(f: Awaited<ReturnType<typeof webVault>>) {
   assert.ok(imported);
   return decryptSingleCipher(imported, enc, mac);
 }
+
+test('editing a reimported login advances only the dates affected by the edit', async (ctx) => {
+  const created = '2020-01-01T00:00:00.000Z';
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.parse(created) });
+  const f = await webVault(ctx);
+  const original = await decryptSingleCipher(f.snapshot().ciphers[0], enc, mac);
+  const passwordRevisionDate = '2021-02-03T04:05:06.789Z';
+  ctx.mock.timers.setTime(Date.parse(passwordRevisionDate));
+  await f.actions.updateVaultItem(original, { ...draftFromCipher(original), loginPassword: 'replacement' });
+
+  ctx.mock.timers.setTime(Date.parse('2022-01-01T00:00:00Z'));
+  const imported = await exportAndReimport(f);
+  assert.equal(imported.creationDate, created);
+  assert.equal(imported.revisionDate, passwordRevisionDate);
+  assert.equal(imported.login?.passwordRevisionDate, passwordRevisionDate);
+
+  ctx.mock.timers.setTime(Date.parse(revision));
+  await f.actions.updateVaultItem(imported, { ...draftFromCipher(imported), name: 'Renamed' });
+  const synced = await loadVaultCoreSyncSnapshot(f.fetch, f.key, { force: true });
+  const renamed = synced.ciphers.find((cipher) => cipher.id === imported.id);
+  assert.ok(renamed);
+  assert.equal(renamed.creationDate, created);
+  assert.equal(renamed.revisionDate, revision);
+  assert.equal(renamed.login?.passwordRevisionDate, passwordRevisionDate);
+
+  const changedAt = '2026-10-05T00:00:00.000Z';
+  ctx.mock.timers.setTime(Date.parse(changedAt));
+  const login = await decryptSingleCipher(renamed, enc, mac);
+  await f.actions.updateVaultItem(login, { ...draftFromCipher(login), loginPassword: 'changed after import' });
+  const changed = f.snapshot().ciphers.find((cipher) => cipher.id === imported.id);
+  assert.ok(changed);
+  assert.equal(changed.creationDate, created);
+  assert.equal(changed.revisionDate, changedAt);
+  assert.equal(changed.login?.passwordRevisionDate, changedAt);
+});
 
 test('plaintext export and reimport re-encrypt every history entry, including ciphertext-like passwords', async (ctx) => {
   const f = await webVault(ctx);

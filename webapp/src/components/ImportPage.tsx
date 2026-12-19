@@ -149,7 +149,7 @@ async function derivePasswordProtectedFileKey(
   return { enc, mac };
 }
 
-async function decryptPasswordProtectedExport(parsed: BitwardenPasswordProtectedInput, password: string): Promise<unknown> {
+export async function decryptPasswordProtectedExport(parsed: BitwardenPasswordProtectedInput, password: string): Promise<unknown> {
   if (!parsed.encKeyValidation_DO_NOT_EDIT || !parsed.data) {
     throw new Error(t('txt_import_invalid_password_protected_file'));
   }

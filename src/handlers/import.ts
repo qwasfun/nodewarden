@@ -1,4 +1,5 @@
 import { Env, Cipher, Folder, CipherType } from '../types';
+import { normalizeImportDate } from '../../shared/import-date';
 import { notifyUserVaultSync } from '../durable/notifications-hub';
 import { StorageService } from '../services/storage';
 import { prepareRevisionUpdate } from '../services/storage-revision-repo';
@@ -13,6 +14,8 @@ interface CiphersImportRequest {
   ciphers: Array<{
     id?: string | null;
     type: number;
+    creationDate?: string | null;
+    revisionDate?: string | null;
     name?: string | null;
     notes?: string | null;
     favorite?: boolean;
@@ -210,7 +213,7 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
         autofillOnPageLoad: login.autofillOnPageLoad ?? null,
         fido2Credentials: Array.isArray(login.fido2Credentials) ? login.fido2Credentials : null,
         uri: login.uri ?? null,
-        passwordRevisionDate: login.passwordRevisionDate ?? null,
+        passwordRevisionDate: normalizeImportDate(login.passwordRevisionDate),
       } : null,
       card: card ? {
         ...card,
@@ -257,12 +260,17 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
       driversLicense: driversLicense ?? null,
       passport: passport ?? null,
       key: key ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: normalizeImportDate(readAliasedImportProp(c, ['creationDate', 'CreationDate'])) ?? now,
+      updatedAt: normalizeImportDate(readAliasedImportProp(c, ['revisionDate', 'RevisionDate'])) ?? now,
       archivedAt: null,
       deletedAt: null,
     };
     delete cipher.Login;
+    // API dates are derived from the timestamp columns, never from passthrough data.
+    delete cipher.creationDate;
+    delete cipher.CreationDate;
+    delete cipher.revisionDate;
+    delete cipher.RevisionDate;
     const compatibilityError = validateCipherEncryptedFieldsForCompatibility(cipher);
     if (compatibilityError) {
       return errorResponse(`Cipher ${i + 1}: ${compatibilityError}`, 400);

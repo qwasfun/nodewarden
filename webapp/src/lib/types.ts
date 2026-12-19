@@ -342,6 +342,11 @@ export interface VaultDraft {
   loginUris: VaultDraftLoginUri[];
   loginFido2Credentials: Array<Record<string, unknown>>;
   importedPasswordHistory?: CipherPasswordHistoryEntry[];
+  importedDates?: {
+    creationDate: string | null;
+    revisionDate: string | null;
+    passwordRevisionDate?: string | null;
+  };
   cardholderName: string;
   cardNumber: string;
   cardBrand: string;

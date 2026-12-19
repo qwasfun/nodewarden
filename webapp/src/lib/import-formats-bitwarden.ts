@@ -27,10 +27,13 @@ export interface BitwardenCipherInput {
   reprompt?: number | null;
   key?: string | null;
   folderId?: string | null;
+  creationDate?: string | null;
+  revisionDate?: string | null;
   login?: {
     uris?: BitwardenUriInput[] | null;
     username?: string | null;
     password?: string | null;
+    passwordRevisionDate?: string | null;
     totp?: string | null;
     fido2Credentials?: Array<Record<string, unknown>> | null;
   } | null;
@@ -94,6 +97,7 @@ export function normalizeBitwardenImport(raw: unknown): CiphersImportPayload {
         ? {
             username: item.login.username ?? null,
             password: item.login.password ?? null,
+            passwordRevisionDate: item.login.passwordRevisionDate,
             totp: item.login.totp ?? null,
             fido2Credentials: Array.isArray(item.login.fido2Credentials) ? item.login.fido2Credentials : null,
             uris: Array.isArray(item.login.uris)

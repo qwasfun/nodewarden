@@ -1,4 +1,5 @@
 import { hkdf } from '@/lib/crypto';
+import { normalizeImportDate } from '@shared/import-date';
 import { cipherFieldMetadata } from './cipher-fields';
 import { t } from '@/lib/i18n';
 import type { VaultDraft } from '@/lib/types';
@@ -196,6 +197,11 @@ export function importCipherToDraft(cipher: Record<string, unknown>, folderId: s
   draft.favorite = !!cipher.favorite;
   draft.reprompt = Number(cipher.reprompt || 0) === 1;
   draft.folderId = folderId || '';
+  // Source timestamps are separate from the revision used for edit conflict checks.
+  draft.importedDates = {
+    creationDate: normalizeImportDate(cipher.creationDate),
+    revisionDate: normalizeImportDate(cipher.revisionDate),
+  };
 
   // This path is for plaintext imports. Never interpret a password that
   // happens to resemble an encrypted string as already encrypted.
@@ -227,6 +233,9 @@ export function importCipherToDraft(cipher: Record<string, unknown>, folderId: s
     const login = (cipher.login || {}) as Record<string, unknown>;
     draft.loginUsername = asText(login.username);
     draft.loginPassword = asText(login.password);
+    // An explicit null means no recorded password change. Missing or invalid dates use the normal default.
+    draft.importedDates.passwordRevisionDate =
+      login.passwordRevisionDate === null ? null : normalizeImportDate(login.passwordRevisionDate) ?? undefined;
     draft.loginTotp = asText(login.totp);
     const urisRaw = Array.isArray(login.uris) ? login.uris : [];
     const uris = urisRaw

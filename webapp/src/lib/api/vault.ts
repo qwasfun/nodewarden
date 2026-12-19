@@ -1136,7 +1136,14 @@ async function buildCipherPayload(
 }
 
 export async function buildCipherImportPayload(session: SessionState, draft: VaultDraft): Promise<Record<string, unknown>> {
-  return buildCipherPayload(session, draft, null, { importing: true });
+  const payload = await buildCipherPayload(session, draft, null, { importing: true });
+  const dates = draft.importedDates;
+  if (dates?.creationDate) payload.creationDate = dates.creationDate;
+  if (dates?.revisionDate) payload.revisionDate = dates.revisionDate;
+  if (payload.login && dates?.passwordRevisionDate !== undefined) {
+    (payload.login as CipherLoginData).passwordRevisionDate = dates.passwordRevisionDate;
+  }
+  return payload;
 }
 
 export async function createCipher(

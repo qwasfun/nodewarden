@@ -331,6 +331,7 @@ async function mapCipherPlain(cipher: Cipher, userEnc: Uint8Array, userMac: Uint
     out.login = {
       username: await decryptMaybe(cipher.login.username ?? null, keyParts),
       password: await decryptMaybe(cipher.login.password ?? null, keyParts),
+      passwordRevisionDate: cipher.login.passwordRevisionDate,
       totp: await decryptMaybe(cipher.login.totp ?? null, keyParts),
       uris: Array.isArray(cipher.login.uris)
         ? await Promise.all(
