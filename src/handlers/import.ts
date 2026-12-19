@@ -1,5 +1,5 @@
 import { Env, Cipher, Folder, CipherType } from '../types';
-import { normalizeImportDate } from '../../shared/import-date';
+import { normalizeImportDate, readArchiveDate } from '../../shared/import-date';
 import { notifyUserVaultSync } from '../durable/notifications-hub';
 import { StorageService } from '../services/storage';
 import { prepareRevisionUpdate } from '../services/storage-revision-repo';
@@ -16,6 +16,7 @@ interface CiphersImportRequest {
     type: number;
     creationDate?: string | null;
     revisionDate?: string | null;
+    archivedDate?: string | null;
     name?: string | null;
     notes?: string | null;
     favorite?: boolean;
@@ -262,7 +263,7 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
       key: key ?? null,
       createdAt: normalizeImportDate(readAliasedImportProp(c, ['creationDate', 'CreationDate'])) ?? now,
       updatedAt: normalizeImportDate(readAliasedImportProp(c, ['revisionDate', 'RevisionDate'])) ?? now,
-      archivedAt: null,
+      archivedAt: readArchiveDate(c),
       deletedAt: null,
     };
     delete cipher.Login;
@@ -271,6 +272,10 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
     delete cipher.CreationDate;
     delete cipher.revisionDate;
     delete cipher.RevisionDate;
+    delete cipher.archivedDate;
+    delete cipher.ArchivedDate;
+    delete cipher.ArchivedAt;
+    delete cipher.archived_at;
     const compatibilityError = validateCipherEncryptedFieldsForCompatibility(cipher);
     if (compatibilityError) {
       return errorResponse(`Cipher ${i + 1}: ${compatibilityError}`, 400);
@@ -294,7 +299,7 @@ export async function handleCiphersImport(request: Request, env: Env, userId: st
       SELECT json_extract(data, '$.id'), json_extract(data, '$.userId'), json_extract(data, '$.type'),
              json_extract(data, '$.folderId'), json_extract(data, '$.name'), json_extract(data, '$.notes'),
              json_extract(data, '$.favorite'), data, json_extract(data, '$.reprompt'), json_extract(data, '$.key'),
-             json_extract(data, '$.createdAt'), json_extract(data, '$.updatedAt'), NULL, NULL
+             json_extract(data, '$.createdAt'), json_extract(data, '$.updatedAt'), json_extract(data, '$.archivedAt'), NULL
       FROM imported`),
     prepareRevisionUpdate(env.DB, userId),
   ]);

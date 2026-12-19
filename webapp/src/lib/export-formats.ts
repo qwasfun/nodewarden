@@ -2,6 +2,7 @@ import { argon2idAsync } from '@noble/hashes/argon2.js';
 import { strToU8, zipSync } from 'fflate';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter, configure as configureZipJs } from '@zip.js/zip.js';
 import type { PreloginKdfConfig } from './api/auth';
+import { readArchiveDate } from '../../../shared/import-date';
 import { base64ToBytes, bytesToBase64, decryptBw, decryptStr, encryptBw, hkdfExpand, pbkdf2 } from './crypto';
 import type { Cipher, Folder } from './types';
 import { t } from './i18n';
@@ -209,6 +210,8 @@ function mapCipherCommonMetadata(cipher: Cipher): Record<string, unknown> {
   };
   if ((out.creationDate as string | null) === null) delete out.creationDate;
   if ((out.revisionDate as string | null) === null) delete out.revisionDate;
+  const archivedDate = readArchiveDate(cipher);
+  if (archivedDate) out.archivedDate = archivedDate;
   if ((out.folderId as string | null) === null) delete out.folderId;
   return out;
 }

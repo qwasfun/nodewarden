@@ -1213,6 +1213,7 @@ const ru: Record<string, string> = {
   "txt_invalid_encrypted_export": "Неверный зашифрованный файл экспорта.",
   "txt_export_belongs_to_another_account": "Этот зашифрованный экспорт принадлежит другому аккаунту.",
   "txt_invalid_argon2id_params": "Неверные параметры Argon2id в файле экспорта.",
+  "txt_account_kdf_invalid": "Параметры формирования ключа учётной записи недопустимы или не поддерживаются.",
   "txt_unsupported_kdf_type": "Неподдерживаемый тип kdf: {type}",
   "txt_invalid_file_password": "Неверный пароль файла.",
   "txt_failed_to_map_attachments": "Не удалось сопоставить {count} вложений с импортированными элементами.",

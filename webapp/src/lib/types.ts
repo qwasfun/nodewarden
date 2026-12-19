@@ -350,6 +350,7 @@ export interface VaultDraft {
   importedDates?: {
     creationDate: string | null;
     revisionDate: string | null;
+    archivedDate?: string | null;
     passwordRevisionDate?: string | null;
   };
   cardholderName: string;

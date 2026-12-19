@@ -1213,6 +1213,7 @@ const fi: Record<string, string> = {
   "txt_invalid_encrypted_export": "Virheellinen salattu vientitiedosto.",
   "txt_export_belongs_to_another_account": "Tämä salattu vienti kuuluu toiselle tilille.",
   "txt_invalid_argon2id_params": "Virheelliset Argon2id-parametrit vientitiedostossa.",
+  "txt_account_kdf_invalid": "Tilin avaimen johdannan asetukset ovat virheelliset tai niitä ei tueta.",
   "txt_unsupported_kdf_type": "Ei-tuettu kdfType: {type}",
   "txt_invalid_file_password": "Virheellinen tiedoston salasana.",
   "txt_failed_to_map_attachments": "Epäonnistuttiin yhdistämään {count} liitettä tuotuihin nimikkeisiin.",

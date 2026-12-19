@@ -1,5 +1,6 @@
 import { base64ToBytes, bytesToBase64, decryptBw, decryptBwFileData, decryptStr, encryptBw, encryptBwFileData, hkdf, pbkdf2 } from '../crypto';
 import type { Send, SendDraft, SessionState } from '../types';
+import { sendDateChanges, type SendEditDraft } from '../send-draft';
 import { chunkArray, createApiError, parseErrorMessage, parseJson, uploadDirectEncryptedPayload, type AuthedFetch } from './shared';
 
 function toIsoDateFromDays(value: string, required: boolean): string | null {
@@ -183,7 +184,7 @@ export async function updateSend(
   authedFetch: AuthedFetch,
   session: SessionState,
   send: Send,
-  draft: SendDraft
+  draft: SendEditDraft
 ): Promise<Send> {
   if (!session.symEncKey || !session.symMacKey) throw new Error('Vault key unavailable');
   if (!send.key) throw new Error('Send key unavailable');
@@ -194,8 +195,10 @@ export async function updateSend(
   const nameCipher = await encryptTextValue(draft.name || '', sendKey.enc, sendKey.mac);
   const notesCipher = await encryptTextValue(draft.notes || '', sendKey.enc, sendKey.mac);
 
-  const deletionIso = toIsoDateFromDays(draft.deletionDays, true)!;
-  const expirationIso = toIsoDateFromDays(draft.expirationDays, false);
+  // Omit unchanged deadlines from PUT. A null expiration explicitly clears that deadline.
+  const changes = sendDateChanges(send, draft);
+  const deletionIso = changes.deletion ? toIsoDateFromDays(draft.deletionDays, true) : undefined;
+  const expirationIso = changes.expiration ? toIsoDateFromDays(draft.expirationDays, false) : undefined;
   const maxAccessCount = parseMaxAccessCountRaw(draft.maxAccessCount);
 
   if (draft.type === 'file' && draft.file) {

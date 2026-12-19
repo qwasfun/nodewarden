@@ -11,3 +11,14 @@ export function normalizeImportDate(value: unknown): string | null {
   if (Number.isNaN(parsed.getTime()) || !new Date(match[1]).toISOString().startsWith(match[1])) return null;
   return parsed.toISOString();
 }
+
+// The public field takes precedence even when explicitly cleared. Older
+// clients may also send a stale copy of the internal archivedAt field.
+const ARCHIVE_DATE_KEYS = ['archivedDate', 'ArchivedDate', 'archivedAt', 'ArchivedAt'] as const;
+
+export function readArchiveDate(item: Partial<Record<typeof ARCHIVE_DATE_KEYS[number], unknown>>): string | null {
+  for (const key of ARCHIVE_DATE_KEYS) {
+    if (Object.hasOwn(item, key)) return normalizeImportDate(item[key]);
+  }
+  return null;
+}

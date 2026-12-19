@@ -1,5 +1,5 @@
 import { hkdf } from '@/lib/crypto';
-import { normalizeImportDate } from '@shared/import-date';
+import { normalizeImportDate, readArchiveDate } from '@shared/import-date';
 import { cipherFieldMetadata } from './cipher-fields';
 import { t } from '@/lib/i18n';
 import type { VaultDraft } from '@/lib/types';
@@ -201,6 +201,7 @@ export function importCipherToDraft(cipher: Record<string, unknown>, folderId: s
   draft.importedDates = {
     creationDate: normalizeImportDate(cipher.creationDate),
     revisionDate: normalizeImportDate(cipher.revisionDate),
+    archivedDate: readArchiveDate(cipher),
   };
 
   // This path is for plaintext imports. Never interpret a password that

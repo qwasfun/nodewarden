@@ -1266,6 +1266,7 @@ const ar: Record<string, string> = {
   "txt_invalid_encrypted_export": "ملف تصدير مشفر غير صالح.",
   "txt_export_belongs_to_another_account": "ينتمي هذا التصدير المشفر إلى حساب آخر.",
   "txt_invalid_argon2id_params": "معاملات Argon2id غير صالحة في ملف التصدير.",
+  "txt_account_kdf_invalid": "إعدادات اشتقاق مفتاح الحساب غير صالحة أو غير مدعومة.",
   "txt_unsupported_kdf_type": "نوع KDF غير مدعوم: {type}",
   "txt_invalid_file_password": "كلمة مرور الملف غير صالحة.",
   "txt_failed_to_map_attachments": "تعذّر ربط المرفقات بالعناصر المستوردة: {count}",

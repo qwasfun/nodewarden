@@ -29,6 +29,7 @@ export interface BitwardenCipherInput {
   folderId?: string | null;
   creationDate?: string | null;
   revisionDate?: string | null;
+  archivedDate?: string | null;
   login?: {
     uris?: BitwardenUriInput[] | null;
     username?: string | null;

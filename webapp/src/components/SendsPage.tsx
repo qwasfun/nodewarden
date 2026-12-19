@@ -3,6 +3,7 @@ import { CheckCheck, ChevronLeft, Copy, Eye, EyeOff, File, FileText, LayoutGrid,
 import { copyTextToClipboard } from '@/lib/clipboard';
 import LoadingState from '@/components/LoadingState';
 import type { Send, SendDraft } from '@/lib/types';
+import { draftFromSend, type SendEditDraft } from '@/lib/send-draft';
 import { t } from '@/lib/i18n';
 
 interface SendsPageProps {
@@ -22,15 +23,6 @@ interface SendsPageProps {
 type SendTypeFilter = 'all' | 'text' | 'file';
 const AUTO_COPY_KEY = 'nodewarden.send.auto_copy_link.v1';
 const MOBILE_LAYOUT_QUERY = '(max-width: 1180px)';
-
-function daysFromNow(iso: string | null | undefined, fallback: number): string {
-  if (!iso) return String(fallback);
-  const d = new Date(iso).getTime();
-  if (!Number.isFinite(d)) return String(fallback);
-  const diff = d - Date.now();
-  const days = Math.ceil(diff / (24 * 60 * 60 * 1000));
-  return String(Math.max(days, 0));
-}
 
 function formatSendDate(value: string | null | undefined): string {
   if (!value) return t('txt_dash');
@@ -55,23 +47,6 @@ function buildDefaultDraft(): SendDraft {
   };
 }
 
-function draftFromSend(send: Send): SendDraft {
-  return {
-    id: send.id,
-    type: Number(send.type) === 1 ? 'file' : 'text',
-    name: send.decName || '',
-    notes: send.decNotes || '',
-    text: send.decText || '',
-    file: null,
-    deletionDays: daysFromNow(send.deletionDate, 7),
-    expirationDays: daysFromNow(send.expirationDate, 0),
-    maxAccessCount: send.maxAccessCount !== null && send.maxAccessCount !== undefined ? String(send.maxAccessCount) : '',
-    password: '',
-    hasPassword: !!send.password,
-    disabled: !!send.disabled,
-  };
-}
-
 export default function SendsPage(props: SendsPageProps) {
   const getInitialIsMobileLayout = () =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -83,7 +58,7 @@ export default function SendsPage(props: SendsPageProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState<SendDraft | null>(null);
+  const [draft, setDraft] = useState<SendEditDraft | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [selectedMap, setSelectedMap] = useState<Record<string, boolean>>({});
   const [isMobileLayout, setIsMobileLayout] = useState(getInitialIsMobileLayout);

@@ -1,5 +1,6 @@
 import {
   createAuthedFetch,
+  deriveLoginHash,
   deriveLoginHashLocally,
   getAccountPasskeyAssertionOptions,
   getProfile,
@@ -16,15 +17,14 @@ import {
   assertAccountPasskey,
   unlockVaultKeyWithAccountPasskeyPrf,
 } from '@/lib/account-passkeys';
+import { accountKdf, type PreloginKdfConfig } from '@/lib/account-kdf';
 import { readInviteCodeFromUrl } from '@/lib/app-support';
 import { t, translateServerError } from '@/lib/i18n';
 import {
-  getOfflineUnlockKdfIterations,
   hasOfflineUnlockRecord,
-  kdfIterationsFromLogin,
   loadOfflineProfileSnapshot,
   saveOfflineUnlockRecord,
-  unlockOfflineVaultWithMasterKey,
+  unlockOfflineVault,
 } from '@/lib/offline-auth';
 import { probeNodeWardenService } from '@/lib/network-status';
 import { setWebsiteIconsEnabled } from '@/lib/website-icon-settings';
@@ -34,7 +34,7 @@ export interface PendingTotp {
   email: string;
   passwordHash: string;
   masterKey: Uint8Array;
-  kdfIterations: number;
+  kdf: PreloginKdfConfig;
   providerType: number;
   providerData?: unknown;
   availableProviders: number[];
@@ -465,7 +465,7 @@ export async function completeLogin(
   token: TokenSuccess,
   email: string,
   masterKey: Uint8Array,
-  fallbackKdfIterations: number,
+  kdf: PreloginKdfConfig,
   freshMasterPasswordHash?: string | null
 ): Promise<CompletedLogin> {
   const normalizedEmail = email.trim().toLowerCase();
@@ -489,7 +489,7 @@ export async function completeLogin(
     email: normalizedEmail,
     profile,
     profileKey: profile.key,
-    kdfIterations: kdfIterationsFromLogin(token, fallbackKdfIterations),
+    kdf,
   });
   return {
     session: { ...baseSession, ...keys },
@@ -509,7 +509,7 @@ async function completeLoginWithVaultKeys(
   token: TokenSuccess,
   email: string,
   keys: { symEncKey: string; symMacKey: string },
-  fallbackKdfIterations: number,
+  kdf: PreloginKdfConfig,
   freshMasterPasswordHash?: string | null
 ): Promise<CompletedLogin> {
   const normalizedEmail = email.trim().toLowerCase();
@@ -529,7 +529,7 @@ async function completeLoginWithVaultKeys(
     email: normalizedEmail,
     profile,
     profileKey: profile.key,
-    kdfIterations: kdfIterationsFromLogin(token, fallbackKdfIterations),
+    kdf,
   });
   return {
     session: { ...baseSession, ...keys },
@@ -546,13 +546,13 @@ export async function performPasswordLogin(
   fallbackIterations: number
 ): Promise<PasswordLoginResult> {
   const normalizedEmail = email.trim().toLowerCase();
-  const derived = await deriveLoginHashLocally(normalizedEmail, password, fallbackIterations);
+  const derived = await deriveLoginHash(normalizedEmail, password, fallbackIterations);
   const token = await loginWithPassword(normalizedEmail, derived.hash, { useRememberToken: true });
 
   if ('access_token' in token && token.access_token) {
     return {
       kind: 'success',
-      login: await completeLogin(token, normalizedEmail, derived.masterKey, derived.kdfIterations, derived.hash),
+      login: await completeLogin(token, normalizedEmail, derived.masterKey, derived.kdf, derived.hash),
     };
   }
 
@@ -568,7 +568,7 @@ export async function performPasswordLogin(
         email: normalizedEmail,
         passwordHash: derived.hash,
         masterKey: derived.masterKey,
-        kdfIterations: derived.kdfIterations,
+        kdf: derived.kdf,
         providerType,
         providerData: providerDataByType[providerType] ?? readTwoFactorProviderData(tokenError, providerType),
         availableProviders: availableProviders.length ? availableProviders : [providerType],
@@ -581,6 +581,11 @@ export async function performPasswordLogin(
     kind: 'error',
     message: translateServerError(tokenError.error_description || tokenError.error, t('txt_login_failed')),
   };
+}
+
+function passkeyKdf(token: TokenSuccess, fallbackIterations: number): PreloginKdfConfig {
+  const type = token.Kdf ?? 0;
+  return accountKdf(type, token.KdfIterations ?? (type === 0 ? fallbackIterations : undefined), token.KdfMemory, token.KdfParallelism);
 }
 
 export async function performPasskeyLogin(fallbackIterations: number, expectedEmail?: string): Promise<PasskeyLoginResult> {
@@ -611,7 +616,7 @@ export async function performPasskeyLogin(fallbackIterations: number, expectedEm
       const keys = await unlockVaultKeyWithAccountPasskeyPrf(assertion.prfKey, prfOption);
       return {
         kind: 'success',
-        login: await completeLoginWithVaultKeys(token, email, keys, fallbackIterations),
+        login: await completeLoginWithVaultKeys(token, email, keys, passkeyKdf(token, fallbackIterations)),
       };
     }
 
@@ -620,7 +625,7 @@ export async function performPasskeyLogin(fallbackIterations: number, expectedEm
       pendingPasskeyPassword: {
         token,
         email,
-        kdfIterations: kdfIterationsFromLogin(token, fallbackIterations),
+        kdfIterations: token.KdfIterations ?? fallbackIterations,
       },
     };
   } catch (error) {
@@ -635,8 +640,8 @@ export async function completePasskeyPasswordLogin(
   pending: PendingPasskeyPassword,
   password: string
 ): Promise<CompletedLogin> {
-  const derived = await deriveLoginHashLocally(pending.email, password, pending.kdfIterations);
-  return completeLogin(pending.token, pending.email, derived.masterKey, pending.kdfIterations, derived.hash);
+  const derived = await deriveLoginHashLocally(pending.email, password, passkeyKdf(pending.token, pending.kdfIterations));
+  return completeLogin(pending.token, pending.email, derived.masterKey, derived.kdf, derived.hash);
 }
 
 export async function performTotpLogin(
@@ -650,7 +655,7 @@ export async function performTotpLogin(
     rememberDevice,
   });
   if ('access_token' in token && token.access_token) {
-    return completeLogin(token, pendingTotp.email, pendingTotp.masterKey, pendingTotp.kdfIterations, pendingTotp.passwordHash);
+    return completeLogin(token, pendingTotp.email, pendingTotp.masterKey, pendingTotp.kdf, pendingTotp.passwordHash);
   }
   const tokenError = token as { error_description?: string; error?: string };
   const fallback = pendingTotp.providerType === TWO_FACTOR_PROVIDER_WEBAUTHN
@@ -666,13 +671,13 @@ export async function performRecoverTwoFactorLogin(
   fallbackIterations: number
 ): Promise<RecoverTwoFactorResult> {
   const normalizedEmail = email.trim().toLowerCase();
-  const derived = await deriveLoginHashLocally(normalizedEmail, password, fallbackIterations);
+  const derived = await deriveLoginHash(normalizedEmail, password, fallbackIterations);
   const recovered = await recoverTwoFactor(normalizedEmail, derived.hash, recoveryCode.trim());
   const token = await loginWithPassword(normalizedEmail, derived.hash, { useRememberToken: false });
 
   if ('access_token' in token && token.access_token) {
     return {
-      login: await completeLogin(token, normalizedEmail, derived.masterKey, derived.kdfIterations, derived.hash),
+      login: await completeLogin(token, normalizedEmail, derived.masterKey, derived.kdf, derived.hash),
       newRecoveryCode: recovered.newRecoveryCode || null,
     };
   }
@@ -708,13 +713,10 @@ export async function performUnlock(
   fallbackIterations: number
 ): Promise<PasswordLoginResult> {
   const normalizedEmail = (profile?.email || session.email).trim().toLowerCase();
-  const offlineIterations = getOfflineUnlockKdfIterations(normalizedEmail);
-  const hasOfflineUnlock = !!offlineIterations;
-  const kdfIterations = offlineIterations || fallbackIterations;
-  const derived = await deriveLoginHashLocally(normalizedEmail, password, kdfIterations);
+  const hasOfflineUnlock = hasOfflineUnlockRecord(normalizedEmail);
   const unlockOffline = async (): Promise<PasswordLoginResult> => {
     try {
-      const offline = await unlockOfflineVaultWithMasterKey(session, profile, derived.masterKey);
+      const offline = await unlockOfflineVault(session, profile, password);
       return {
         kind: 'success',
         login: {
@@ -737,24 +739,29 @@ export async function performUnlock(
   }
 
   let token: TokenSuccess | TwoFactorTokenError;
+  let derived: Awaited<ReturnType<typeof deriveLoginHash>>;
   try {
+    derived = await deriveLoginHash(normalizedEmail, password, fallbackIterations);
     token = await loginWithPassword(normalizedEmail, derived.hash, {
       useRememberToken: true,
     });
-  } catch {
-    if (hasOfflineUnlock && (browserReportsOffline() || !(await probeNodeWardenService()))) {
+  } catch (error) {
+    // A fetch network failure can use the offline record. A response rejecting
+    // prelogin or containing invalid settings must never fall back to it.
+    if (hasOfflineUnlock && error instanceof TypeError &&
+        (browserReportsOffline() || !(await probeNodeWardenService()))) {
       return unlockOffline();
     }
     return {
       kind: 'error',
-      message: t('txt_unlock_failed_master_password_is_incorrect'),
+      message: error instanceof Error ? error.message : t('txt_unlock_failed'),
     };
   }
 
   if ('access_token' in token && token.access_token) {
     return {
       kind: 'success',
-      login: await completeLogin(token, normalizedEmail, derived.masterKey, derived.kdfIterations, derived.hash),
+      login: await completeLogin(token, normalizedEmail, derived.masterKey, derived.kdf, derived.hash),
     };
   }
 
@@ -770,7 +777,7 @@ export async function performUnlock(
         email: normalizedEmail,
         passwordHash: derived.hash,
         masterKey: derived.masterKey,
-        kdfIterations: derived.kdfIterations,
+        kdf: derived.kdf,
         providerType,
         providerData: providerDataByType[providerType] ?? readTwoFactorProviderData(tokenError, providerType),
         availableProviders: availableProviders.length ? availableProviders : [providerType],

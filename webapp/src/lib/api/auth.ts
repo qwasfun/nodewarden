@@ -1,3 +1,4 @@
+import { argon2idAsync } from '@noble/hashes/argon2.js';
 import {
   bytesToBase64,
   decryptBw,
@@ -8,6 +9,7 @@ import {
   WebCryptoUnavailableError,
 } from '../crypto';
 import { t, translateServerError } from '../i18n';
+import { accountKdf, preloginKdf, type PreloginKdfConfig } from '../account-kdf';
 import type { AuthorizedDevice } from '../types';
 import type {
   AccountPasskeyCredential,
@@ -31,15 +33,11 @@ const WEB_SESSION_HEADER = 'X-NodeWarden-Web-Session';
 export interface PreloginResult {
   hash: string;
   masterKey: Uint8Array;
+  kdf: PreloginKdfConfig;
   kdfIterations: number;
 }
 
-export interface PreloginKdfConfig {
-  kdfType: number;
-  kdfIterations: number;
-  kdfMemory: number | null;
-  kdfParallelism: number | null;
-}
+export type { PreloginKdfConfig } from '../account-kdf';
 
 interface PersistedSessionState {
   email: string;
@@ -215,29 +213,34 @@ export function getCurrentDeviceIdentifier(): string {
 }
 
 export async function deriveLoginHash(email: string, password: string, fallbackIterations: number): Promise<PreloginResult> {
-  const pre = await fetch('/identity/accounts/prelogin', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase() }),
-  });
-  if (!pre.ok) throw new Error('prelogin failed');
-  const data = (await parseJson<{ kdfIterations?: number }>(pre)) || {};
-  const iterations = Number(data.kdfIterations || fallbackIterations);
-  const masterKey = await pbkdf2(password, email.toLowerCase(), iterations, 32);
-  const hash = await pbkdf2(masterKey, password, 1, 32);
-  return { hash: bytesToBase64(hash), masterKey, kdfIterations: iterations };
+  return deriveLoginHashLocally(email, password, await getPreloginKdfConfig(email, fallbackIterations));
 }
 
 export async function deriveLoginHashLocally(
   email: string,
   password: string,
-  fallbackIterations: number
+  settings: number | PreloginKdfConfig
 ): Promise<PreloginResult> {
-  const normalizedEmail = String(email || '').trim().toLowerCase();
-  const iterations = Number(fallbackIterations || 600000);
-  const masterKey = await pbkdf2(password, normalizedEmail, iterations, 32);
+  const normalizedEmail = email.trim().toLowerCase();
+  const kdf = typeof settings === 'number'
+    ? accountKdf(0, settings)
+    : accountKdf(settings.kdfType, settings.kdfIterations, settings.kdfMemory, settings.kdfParallelism);
+  let masterKey: Uint8Array;
+  if (kdf.kdfType === 1) {
+    // Bitwarden account Argon2id uses the SHA-256 digest of the normalized email.
+    const salt = await requireWebCrypto().subtle.digest('SHA-256', new TextEncoder().encode(normalizedEmail));
+    masterKey = await argon2idAsync(new TextEncoder().encode(password), new Uint8Array(salt), {
+      t: kdf.kdfIterations,
+      m: kdf.kdfMemory * 1024,
+      p: kdf.kdfParallelism,
+      dkLen: 32,
+      asyncTick: 10,
+    });
+  } else {
+    masterKey = await pbkdf2(password, normalizedEmail, kdf.kdfIterations, 32);
+  }
   const hash = await pbkdf2(masterKey, password, 1, 32);
-  return { hash: bytesToBase64(hash), masterKey, kdfIterations: iterations };
+  return { hash: bytesToBase64(hash), masterKey, kdf, kdfIterations: kdf.kdfIterations };
 }
 
 export async function getPreloginKdfConfig(email: string, fallbackIterations: number): Promise<PreloginKdfConfig> {
@@ -248,14 +251,8 @@ export async function getPreloginKdfConfig(email: string, fallbackIterations: nu
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: normalized }),
   });
-  if (!pre.ok) throw new Error('prelogin failed');
-  const data = (await parseJson<{ kdf?: number; kdfIterations?: number; kdfMemory?: number | null; kdfParallelism?: number | null }>(pre)) || {};
-  return {
-    kdfType: Number(data.kdf ?? 0) || 0,
-    kdfIterations: Number(data.kdfIterations || fallbackIterations),
-    kdfMemory: data.kdfMemory == null ? null : Number(data.kdfMemory),
-    kdfParallelism: data.kdfParallelism == null ? null : Number(data.kdfParallelism),
-  };
+  if (!pre.ok) throw new Error(t('txt_login_failed'));
+  return preloginKdf(await parseJson<Record<string, unknown>>(pre), fallbackIterations);
 }
 
 export async function loginWithPassword(
@@ -635,12 +632,17 @@ export async function changeMasterPassword(
   if (userSym.length !== 64) {
     throw new Error('Invalid profile key');
   }
-  const nextMasterKey = await pbkdf2(args.newPassword, args.email, current.kdfIterations, 32);
-  const nextHash = await pbkdf2(nextMasterKey, args.newPassword, 1, 32);
-  const nextEnc = await hkdfExpand(nextMasterKey, 'enc', 32);
-  const nextMac = await hkdfExpand(nextMasterKey, 'mac', 32);
+  const salt = args.email.trim().toLowerCase();
+  const next = await deriveLoginHashLocally(salt, args.newPassword, current.kdf);
+  const nextEnc = await hkdfExpand(next.masterKey, 'enc', 32);
+  const nextMac = await hkdfExpand(next.masterKey, 'mac', 32);
   const newKey = await encryptBw(userSym, nextEnc, nextMac);
-  const newMasterPasswordHash = bytesToBase64(nextHash);
+  const kdf = {
+    kdfType: current.kdf.kdfType,
+    iterations: current.kdf.kdfIterations,
+    memory: current.kdf.kdfMemory,
+    parallelism: current.kdf.kdfParallelism,
+  };
 
   const resp = await authedFetch('/api/accounts/password', {
     method: 'POST',
@@ -648,24 +650,14 @@ export async function changeMasterPassword(
     body: JSON.stringify({
       masterPasswordHash: current.hash,
       authenticationData: {
-        kdf: {
-          kdfType: 0,
-          iterations: current.kdfIterations,
-          memory: null,
-          parallelism: null,
-        },
-        masterPasswordAuthenticationHash: newMasterPasswordHash,
-        salt: args.email.trim().toLowerCase(),
+        kdf,
+        masterPasswordAuthenticationHash: next.hash,
+        salt,
       },
       unlockData: {
-        kdf: {
-          kdfType: 0,
-          iterations: current.kdfIterations,
-          memory: null,
-          parallelism: null,
-        },
+        kdf,
         masterKeyWrappedUserKey: newKey,
-        salt: args.email.trim().toLowerCase(),
+        salt,
       },
     }),
   });

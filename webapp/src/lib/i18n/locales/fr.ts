@@ -1213,6 +1213,7 @@ const fr: Record<string, string> = {
   "txt_invalid_encrypted_export": "Fichier d'exportation crypté invalide.",
   "txt_export_belongs_to_another_account": "Cette exportation cryptée appartient à un autre compte.",
   "txt_invalid_argon2id_params": "Paramètres Argon2id invalides dans le fichier d'exportation.",
+  "txt_account_kdf_invalid": "Les paramètres de dérivation de clé du compte sont invalides ou non pris en charge.",
   "txt_unsupported_kdf_type": "kdfType non pris en charge : {type}",
   "txt_invalid_file_password": "Mot de passe de fichier invalide.",
   "txt_failed_to_map_attachments": "Échec de l'association de {count} pièce(s) jointe(s) aux éléments importés.",

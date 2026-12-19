@@ -1185,6 +1185,7 @@ export async function buildCipherImportPayload(session: SessionState, draft: Vau
   const dates = draft.importedDates;
   if (dates?.creationDate) payload.creationDate = dates.creationDate;
   if (dates?.revisionDate) payload.revisionDate = dates.revisionDate;
+  if (dates?.archivedDate) payload.archivedDate = dates.archivedDate;
   if (payload.login && dates?.passwordRevisionDate !== undefined) {
     (payload.login as CipherLoginData).passwordRevisionDate = dates.passwordRevisionDate;
   }

@@ -1216,6 +1216,7 @@ const zhCN: Record<string, string> = {
   "txt_invalid_encrypted_export": "加密导出文件无效。",
   "txt_export_belongs_to_another_account": "此加密导出文件属于另一个账号。",
   "txt_invalid_argon2id_params": "导出文件中的 Argon2id 参数无效。",
+  "txt_account_kdf_invalid": "账户的密钥派生参数无效或不受支持。",
   "txt_unsupported_kdf_type": "不支持的 KDF 类型：{type}",
   "txt_invalid_file_password": "文件密码错误。",
   "txt_failed_to_map_attachments": "无法将 {count} 个附件匹配到导入项目。",

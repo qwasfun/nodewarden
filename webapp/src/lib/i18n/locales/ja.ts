@@ -1266,6 +1266,7 @@ const ja: Record<string, string> = {
   "txt_invalid_encrypted_export": "暗号化されたエクスポートファイルが無効です。",
   "txt_export_belongs_to_another_account": "この暗号化エクスポートは別のアカウントのものです。",
   "txt_invalid_argon2id_params": "エクスポートファイル内の Argon2id パラメーターが無効です。",
+  "txt_account_kdf_invalid": "アカウントの鍵導出パラメーターが無効か、サポートされていません。",
   "txt_unsupported_kdf_type": "サポートされていない kdfType です: {type}",
   "txt_invalid_file_password": "ファイルのパスワードが正しくありません。",
   "txt_failed_to_map_attachments": "{count} 件の添付ファイルをインポートしたアイテムに関連付けられませんでした。",

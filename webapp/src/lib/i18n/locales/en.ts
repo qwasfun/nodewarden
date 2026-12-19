@@ -1266,6 +1266,7 @@ const en: Record<string, string> = {
   "txt_invalid_encrypted_export": "Invalid encrypted export file.",
   "txt_export_belongs_to_another_account": "This encrypted export belongs to another account.",
   "txt_invalid_argon2id_params": "Invalid Argon2id parameters in export file.",
+  "txt_account_kdf_invalid": "Invalid or unsupported account key derivation settings.",
   "txt_unsupported_kdf_type": "Unsupported kdfType: {type}",
   "txt_invalid_file_password": "Invalid file password.",
   "txt_failed_to_map_attachments": "Failed to map {count} attachment(s) to imported items.",

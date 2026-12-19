@@ -20,6 +20,7 @@ import type {
   VaultDraft,
 } from '@/lib/types';
 import { t } from '@/lib/i18n';
+import { sendDateChanges } from '@/lib/send-draft';
 import { dispatchBackupProgress } from '@/lib/backup-restore-progress';
 
 type Notify = (type: 'success' | 'error' | 'warning', text: string) => void;
@@ -1077,6 +1078,7 @@ function sendFromDraft(draft: SendDraft, current?: Send | null): Send {
   const fileSize = typeof draft.file?.size === 'number' ? draft.file.size : Number(current?.file?.size || 0);
   const deletionDays = Math.max(1, Number(draft.deletionDays || 7) || 7);
   const expirationDays = Number(draft.expirationDays || 0) || 0;
+  const changes = current && sendDateChanges(current, draft);
   return {
     ...(current || {}),
     id: current?.id || createDemoId('send'),
@@ -1092,8 +1094,9 @@ function sendFromDraft(draft: SendDraft, current?: Send | null): Send {
     accessCount: current?.accessCount || 0,
     maxAccessCount: draft.maxAccessCount ? Number(draft.maxAccessCount) : null,
     disabled: !!draft.disabled,
-    deletionDate: new Date(Date.now() + deletionDays * 86400_000).toISOString(),
-    expirationDate: expirationDays > 0 ? new Date(Date.now() + expirationDays * 86400_000).toISOString() : null,
+    deletionDate: changes && !changes.deletion ? current.deletionDate : new Date(Date.now() + deletionDays * 86400_000).toISOString(),
+    expirationDate: changes && !changes.expiration ? current.expirationDate
+      : expirationDays > 0 ? new Date(Date.now() + expirationDays * 86400_000).toISOString() : null,
     revisionDate: now,
     shareUrl: current?.shareUrl || (isFile ? '/#/send/demo-file/demo-key' : '/#/send/demo-note/demo-key'),
     file: isFile ? {

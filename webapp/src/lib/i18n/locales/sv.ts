@@ -1213,6 +1213,7 @@ const sv: Record<string, string> = {
   "txt_invalid_encrypted_export": "Ogiltig krypterad exportfil.",
   "txt_export_belongs_to_another_account": "Denna krypterade export tillhör ett annat konto.",
   "txt_invalid_argon2id_params": "Ogiltiga Argon2id-parametrar i exportfilen.",
+  "txt_account_kdf_invalid": "Kontots inställningar för nyckelhärledning är ogiltiga eller stöds inte.",
   "txt_unsupported_kdf_type": "KdfType stöds inte: {type}",
   "txt_invalid_file_password": "Ogiltigt fillösenord.",
   "txt_failed_to_map_attachments": "Misslyckades med att mappa {count} bilaga/bilagor till importerade objekt.",

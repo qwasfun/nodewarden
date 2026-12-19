@@ -1266,6 +1266,7 @@ const zhTW: Record<string, string> = {
   "txt_invalid_encrypted_export": "加密匯出檔案無效。",
   "txt_export_belongs_to_another_account": "此加密匯出檔案屬於另一個帳號。",
   "txt_invalid_argon2id_params": "匯出檔案中的 Argon2id 參數無效。",
+  "txt_account_kdf_invalid": "帳戶的金鑰衍生參數無效或不受支援。",
   "txt_unsupported_kdf_type": "不支援的 KDF 類型：{type}",
   "txt_invalid_file_password": "檔案密碼錯誤。",
   "txt_failed_to_map_attachments": "無法將 {count} 個附件匹配到匯入項目。",

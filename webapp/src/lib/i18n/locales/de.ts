@@ -1213,6 +1213,7 @@ const de: Record<string, string> = {
   "txt_invalid_encrypted_export": "Ungültige verschlüsselte Exportdatei.",
   "txt_export_belongs_to_another_account": "Dieser verschlüsselte Export gehört zu einem anderen Konto.",
   "txt_invalid_argon2id_params": "Ungültige Argon2id-Parameter in der Exportdatei.",
+  "txt_account_kdf_invalid": "Die Einstellungen zur Schlüsselableitung für dieses Konto sind ungültig oder werden nicht unterstützt.",
   "txt_unsupported_kdf_type": "Nicht unterstützter kdfType: {type}",
   "txt_invalid_file_password": "Ungültiges Dateipasswort.",
   "txt_failed_to_map_attachments": "Fehler beim Zuordnen von {count} Anhang/Anhänge zu importierten Einträgen.",
